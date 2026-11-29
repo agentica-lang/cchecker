@@ -1,10 +1,13 @@
 # cchecker
 
-Checks C code for the rules of a project and runs the usual analyzers in one
+A static analyzer for C, made to be run by AI coding agents and by people. It
+checks C code for the rules of a project and runs the usual analyzers in one
 command. It runs `gcc -fanalyzer`, `clang-tidy` and its own rules on each file,
 in parallel, and prints what they find in one format with stable codes. A
 baseline file accepts the findings a project has today, so CI fails only on new
-ones. It is written in [Agentica](https://github.com/agentica-lang/agentica).
+ones. Its output (one line per finding, or `--json`) and its exit codes are made
+for CI and for agents that fix the code and run it again. It is written in
+[Agentica](https://github.com/agentica-lang/agentica).
 
 The rules read clang's JSON AST and the annotations of `include/cchecker.h`:
 effects on the call graph (`CC_SHORT` never reaches a blocking call, `CC_HOT`

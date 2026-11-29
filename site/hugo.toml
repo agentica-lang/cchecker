@@ -15,7 +15,7 @@ enableGitInfo = true
 
 # The version comes from CHANGELOG.md: `make site` sets HUGO_PARAMS_VERSION.
 [params]
-  description = "Checks C code for the rules of a project, and runs gcc -fanalyzer and clang-tidy in one command."
+  description = "A C static analyzer for AI coding agents and humans: gcc -fanalyzer, clang-tidy and project rules (locks, ownership, effects) in one command, with a CI baseline."
   repo = "https://github.com/agentica-lang/cchecker"
   repoPublic = true
 
@@ -33,7 +33,7 @@ enableGitInfo = true
 # README.md and docs/*.md have no front matter (GitHub would show it): their titles, order and descriptions are here.
 # A page's own first heading stays the heading on the page.
 [[cascade]]
-  title = "cchecker"
+  title = "cchecker: a C static analyzer for AI agents and humans"
   [cascade.target]
     kind = "home"
 
