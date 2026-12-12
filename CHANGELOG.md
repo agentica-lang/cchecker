@@ -6,8 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- A call of a helper marked `CC_ACQUIRES(...)` counts as a take of that lock's class: `[assume] short_locks` can name
-  a class taken only through such a helper, and the short rule judges the call by that class.
 - The text report names a finding's inferred root even without a call path and its `[library]` source when it has one, and counts the findings by code after the summary; `--json` gains `unknown_targets` (the targets whose flags the rules do not know) and each `suppressed` entry gains the finding's `path`, `root` and `source`.
 
 ### Changed
