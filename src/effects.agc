@@ -1100,7 +1100,8 @@ end
 
 # A walk of the graph in breadth from `start`, which gives the keys of the path to each function with the effect, in
 # the order it reaches them, and stops at the first unless `walk.all`. A function is reached once, by its shortest
-# path, and the walk does not go past one with the effect. It goes only through the functions that the project
+# path (the Blocks walk reads it in two modes, by `search_blocks`), and the walk does not go past one with the effect.
+# It goes only through the functions that the project
 # defines (one it does not define is a call of a library), not into one that the project assumes away (`cut?`), and
 # not into one that never returns or is cold unless `walk.follow_cold`: that call is an error exit, not the path the
 # rule is about. A call that takes a short lock is not counted; when its callee is defined the walk still reads it
@@ -1114,7 +1115,6 @@ def search(graph: Graph, walk: Walk, start: String, effect: Effect) -> List[List
 
   callers: Map[String, String] = {}
   callers = callers.put(start, start)
-  suppressed: Set[String] = Set.new([])
   queue = [start]
   found: List[List[String]] = []
   i = 0
@@ -1127,51 +1127,7 @@ def search(graph: Graph, walk: Walk, start: String, effect: Effect) -> List[List
     end
 
     for callee in callees(graph, key)
-      if callers.key?(callee)
-        # A later call of an already-read helper is judged by its own edge: when that edge takes a lock that is not
-        # short, the call counts here however short the route that first reached the helper was.
-        if (
-          effect == Effect.Blocks and
-          defined?(graph, callee) and
-          takes_locks?(graph, key, callee) and
-          not short_takes?(graph, walk, key, callee) and
-          not returns_at_once?(graph, walk, key, callee) and
-          not (suppressed.include?(key) and own_take?(graph, key, callee))
-        )
-          found = found.push(path_to(callers, start, key).push(callee))
-          return found if not walk.all
-        end
-
-        next
-      end
-
-      next if cut?(graph, walk, callee, effect, not walk.follow_cold)
-
-      if effect == Effect.Blocks and suppressed.include?(key) and own_take?(graph, key, callee)
-        # The take a helper reached through a short edge makes itself was judged at that edge: not counted again here,
-        # but a defined callee is still read after its take, entered suppressed as the helper was.
-        if defined?(graph, callee) and not has?(graph, walk.families, callee, effect)
-          callers = callers.put(callee, key)
-          suppressed = suppressed.add(callee)
-          queue = queue.push(callee)
-          next
-        end
-
-        next if not defined?(graph, callee)
-      end
-
-      if effect == Effect.Blocks and short_takes?(graph, walk, key, callee)
-        # A defined callee is read after its take, which may block; an undefined one is judged by the edge alone. A
-        # defined one that blocks itself falls through and is counted.
-        if defined?(graph, callee) and not has?(graph, walk.families, callee, effect)
-          callers = callers.put(callee, key)
-          suppressed = suppressed.add(callee)
-          queue = queue.push(callee)
-          next
-        end
-
-        next if not defined?(graph, callee)
-      end
+      next if callers.key?(callee) or cut?(graph, walk, callee, effect, not walk.follow_cold)
 
       next if effect == Effect.Blocks and returns_at_once?(graph, walk, key, callee)
 
@@ -1206,6 +1162,7 @@ def search_blocks(graph: Graph, walk: Walk, start: String) -> List[List[String]]
   callers = callers.put(start_mode, start_mode)
   queue = [start_mode]
   found: List[List[String]] = []
+  reported: Set[String] = Set.new([])
   slots_seen: Set[String] = Set.new([])
   i = 0
   while i < queue.size
@@ -1254,13 +1211,18 @@ def search_blocks(graph: Graph, walk: Walk, start: String) -> List[List[String]]
       next if returns_at_once?(graph, walk, key, callee)
 
       if has?(graph, walk.families, callee, Effect.Blocks)
-        found = found.push(path_nodes(callers, start_mode, mode).push(callee))
-        return found if not walk.all
+        if not reported.include?(callee)
+          reported = reported.add(callee)
+          found = found.push(path_nodes(callers, start_mode, mode).push(callee))
+          return found if not walk.all
+        end
+
         next
       end
 
       if not defined?(graph, callee)
-        if takes_locks?(graph, key, callee)
+        if takes_locks?(graph, key, callee) and not reported.include?(callee)
+          reported = reported.add(callee)
           found = found.push(path_nodes(callers, start_mode, mode).push(callee))
           return found if not walk.all
         end
