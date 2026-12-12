@@ -1,7 +1,9 @@
 #!/bin/sh
-# Times `--tools rules` of cchecker on the C VM of Agentica at a pinned commit, and prints the wall time and the peak
-# RSS. Usage: bench/run.sh COMMIT [JOBS], from the root of the repository (`make bench` passes AGENTICA_BENCH_COMMIT
-# and BENCH_JOBS); JOBS defaults to cchecker's own default, the number of cores.
+# Times `--tools rules` of cchecker on the C VM of Agentica at a pinned commit, and prints the wall time, the peak
+# RSS and a classification of the findings of the report (the total, the count of each code, the tool errors and the
+# unchecked files). Usage: bench/run.sh COMMIT [JOBS], from the root of the repository (`make bench` passes
+# AGENTICA_BENCH_COMMIT and BENCH_JOBS); JOBS defaults to cchecker's own default, the number of cores. When
+# bench/findings.txt is committed, the classification must match it; BENCH_UPDATE_FINDINGS=1 writes it instead.
 #
 # It fetches Agentica into .bench/agentica (ignored, and hidden: agentica hashes the files of a package with a native
 # module on each run, and skips hidden folders): that commit only, with only the submodules whose headers
@@ -58,6 +60,29 @@ cd "$vm"
 if [ "$status" -gt 1 ]; then
   echo "bench: cchecker failed ($status); see $out/report.json" >&2
   exit "$status"
+fi
+# Classify the findings: count them in the one-line JSON of the report with grep/sort/uniq, by the arrays around
+# them (`findings` before `baselined`, `errors` before `skipped`, `unchecked_files` before `version_changes`).
+findings_json=$(sed -n 's/.*"findings":\[\(.*\)\],"baselined":.*/\1/p' "$out/report.json")
+errors_json=$(sed -n 's/.*"errors":\[\(.*\)\],"skipped":.*/\1/p' "$out/report.json")
+unchecked_json=$(sed -n 's/.*"unchecked_files":\[\(.*\)\],"version_changes":.*/\1/p' "$out/report.json")
+total=$(printf '%s' "$findings_json" | grep -o '"code":"[^"]*"' | wc -l | tr -d ' ')
+tool_errors=$(printf '%s' "$errors_json" | grep -o '"tool":"' | wc -l | tr -d ' ')
+unchecked_files=$(printf '%s' "$unchecked_json" | grep -o '"file":"' | wc -l | tr -d ' ')
+summary="$out/findings-summary.txt"
+{
+  echo "bench: findings: $total"
+  printf '%s\n' "$findings_json" | grep -o '"code":"[^"]*"' | sort | uniq -c | sed 's/^ *\([0-9][0-9]*\) "code":"\(.*\)"$/bench: \2: \1/'
+  echo "bench: tool errors: $tool_errors"
+  echo "bench: unchecked files: $unchecked_files"
+} > "$summary"
+cat "$summary"
+if [ "${BENCH_UPDATE_FINDINGS:-}" = "1" ]; then
+  cp "$summary" "$root/bench/findings.txt"
+  echo "bench: updated $root/bench/findings.txt"
+elif [ -f "$root/bench/findings.txt" ] && ! diff -u "$root/bench/findings.txt" "$summary"; then
+  echo "bench: findings differ from bench/findings.txt (rerun with BENCH_UPDATE_FINDINGS=1 to update it)" >&2
+  exit 2
 fi
 # A file that was not checked would make the numbers smaller than they are.
 if ! grep -q '"unchecked_files":\[\]' "$out/report.json"; then

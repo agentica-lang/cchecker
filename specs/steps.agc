@@ -58,10 +58,25 @@ def main() -> Void
     BDD.step("the file {string} does not exist", &file_missing),
     BDD.step("the process written in {string} has ended", &process_ended),
     BDD.step("cchecker finds the blocking function of {int} generated tables", &tables_hold),
+    BDD.step("cchecker finds the blocking function of {int} generated tables, batch {int}", &tables_hold),
     BDD.step("cchecker finds nothing in {int} generated tables of a function that does not block", &tables_clean),
+    BDD.step(
+      "cchecker finds nothing in {int} generated tables of a function that does not block, batch {int}",
+      &tables_clean,
+    ),
     BDD.step("the lock walk agrees with the oracle on {int} generated functions", &walks_agree),
+    BDD.step("the lock walk agrees with the oracle on {int} generated functions, batch {int}", &walks_agree),
     BDD.step("suppressions agree with the rule on {int} generated files", &suppressions_agree),
+    BDD.step("suppressions agree with the rule on {int} generated files, batch {int}", &suppressions_agree),
     BDD.step("every suppression is unused in {int} generated files with nothing to suppress", &nothing_suppressed),
+    BDD.step(
+      "every suppression is unused in {int} generated files with nothing to suppress, batch {int}",
+      &nothing_suppressed,
+    ),
+    BDD.step(
+      "the seeds derived for batches {int} to {int} from {int} are distinct and replay by their printed seed",
+      &batch_seeds_hold,
+    ),
   ])
 end
 
@@ -360,29 +375,100 @@ def check(ctx: BDD.Context, result: Result[Void]) -> BDD.Context
 end
 
 def tables_hold(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  with_compiled(ctx, args[0].to_i!, &Props.scanner_keeps_paths)
+  with_compiled(ctx, args[0].to_i!, batch_of(args), &Props.scanner_keeps_paths)
 end
 
 def tables_clean(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  with_compiled(ctx, args[0].to_i!, &Props.scanner_blames_nothing)
+  with_compiled(ctx, args[0].to_i!, batch_of(args), &Props.scanner_blames_nothing)
 end
 
 def walks_agree(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  with_compiled(ctx, args[0].to_i!, &LockProps.walk_agrees)
+  with_compiled(ctx, args[0].to_i!, batch_of(args), &LockProps.walk_agrees)
 end
 
 def suppressions_agree(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  with_compiled(ctx, args[0].to_i!, &SuppressionProps.suppressions_agree)
+  with_compiled(ctx, args[0].to_i!, batch_of(args), &SuppressionProps.suppressions_agree)
 end
 
 def nothing_suppressed(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  with_compiled(ctx, args[0].to_i!, &SuppressionProps.nothing_to_suppress)
+  with_compiled(ctx, args[0].to_i!, batch_of(args), &SuppressionProps.nothing_to_suppress)
+end
+
+# The batch of a property step: the second `{int}` when the step carries one (the rows of an outline), else 0.
+def batch_of(args: List[String]) -> Int
+  return args[1].to_i! if args.size > 1
+
+  0
+end
+
+# The seed of a property step: CCHECKER_PROP_SEED when the run sets it, else a drawn seed, in the range `prop`
+# draws for a `none` seed.
+def prop_seed() -> Int
+  seed: Optional[Int] = none
+  case System.env(PROP_SEED)
+    ok(value) -> seed = some(value.to_i!)
+    error(_) -> seed = none
+  end
+
+  seed.unwrap_or(Random.int(0, 2147483647))
+end
+
+# The seed batch `batch` runs from, derived from `base`: a mixed 32-bit seed, tagged above those bits with
+# `batch + 1`, so the seed a failure prints (the derived one) replays its batch when it is given back as
+# CCHECKER_PROP_SEED. A `base` that already carries the tag of `batch` is such a printed seed and stands.
+def derive_seed(base: Int, batch: Int) -> Int
+  return base if base.shift_right(32) == batch + 1
+
+  (batch + 1) * 4294967296 + mix_seed(base, batch)
+end
+
+# Spreads `seed` and `batch` over 32 bits, with the mixing of the seeds of `prop` offset by the batch: the
+# batches of one base seed start from different seeds, and `prop` masks a seed to these bits in any case.
+def mix_seed(seed: Int, batch: Int) -> Int
+  x = (seed.bit_and(0xFFFFFFFF) + batch * 0x9E3779B1).bit_and(0xFFFFFFFF)
+  x = (x.shift_right(16).bit_xor(x) * 0x45D9F3B).bit_and(0xFFFFFFFF)
+  x = (x.shift_right(16).bit_xor(x) * 0x45D9F3B).bit_and(0xFFFFFFFF)
+  x.shift_right(16).bit_xor(x)
+end
+
+# The batches of one base seed do not re-run one another's cases, and the seed printed for a batch replays it.
+def batch_seeds_hold(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  first = args[0].to_i!
+  seeds: List[Int] = []
+  batch = first
+  while batch <= args[1].to_i!
+    seeds = seeds.push(derive_seed(args[2].to_i!, batch))
+    batch += 1
+  end
+
+  distinct = true
+  replays = true
+  i = 0
+  while i < seeds.size
+    if derive_seed(seeds[i], first + i) != seeds[i]
+      replays = false
+    end
+
+    j = i + 1
+    while j < seeds.size
+      if seeds[i] == seeds[j]
+        distinct = false
+      end
+
+      j += 1
+    end
+
+    i += 1
+  end
+
+  BDD.assert(ctx, distinct and replays, "the seeds of batches #{first} to #{args[1]} from #{args[2]}: #{seeds}")
 end
 
 # cchecker is compiled once into the folder of the scenario, so that each generated case is one short run.
 def with_compiled(
   ctx: BDD.Context,
   runs: Int,
+  batch: Int,
   law: Fn[String, String, Int, Optional[Int], Result[Void]],
 ) -> BDD.Context
   started = ensure_folder(ctx)
@@ -392,13 +478,7 @@ def with_compiled(
     return BDD.assert(compiled, false, "cannot compile cchecker: #{text(compiled, "stderr")}")
   end
 
-  seed: Optional[Int] = none
-  case System.env(PROP_SEED)
-    ok(value) -> seed = some(value.to_i!)
-    error(_) -> seed = none
-  end
-
-  held = law.call(program, folder_of(compiled), runs, seed)
+  held = law.call(program, folder_of(compiled), runs, some(derive_seed(prop_seed(), batch)))
   replay = "replay it with #{PROP_SEED}=<the seed above> agentica test --only \"NAME\" specs/properties.feature"
   BDD.assert(compiled, held.ok?, "#{held.message}\n#{replay}")
 end
