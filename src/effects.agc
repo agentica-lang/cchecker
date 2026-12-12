@@ -597,6 +597,12 @@ def own_take?(graph: Graph, key: String, callee: String) -> Bool
   graph.own_takes.get("#{key}>#{callee}").unwrap_or(false)
 end
 
+# Whether a call of `callee` in `key` has locks recorded for it: a known take, or a helper whose plain CC_ACQUIRES
+# marks the call as taking them ("" among them for one the rules cannot tell).
+def takes_locks?(graph: Graph, key: String, callee: String) -> Bool
+  not graph.locks.get("#{key}>#{callee}").unwrap_or([]).empty?
+end
+
 # Whether a class is short: one the rules know, marked or named in `[assume] short_locks` (`named_class?`), or
 # inferred, as it is.
 def short_class?(walk: Walk, class: String) -> Bool
@@ -1098,7 +1104,8 @@ end
 # defines (one it does not define is a call of a library), not into one that the project assumes away (`cut?`), and
 # not into one that never returns or is cold unless `walk.follow_cold`: that call is an error exit, not the path the
 # rule is about. A call that takes a short lock is not counted; when its callee is defined the walk still reads it
-# after its take, whose own annotated take is not counted again.
+# after its take, whose own annotated take is not counted again. An undefined callee with recorded locks that are
+# not all short is counted itself, as a library take is.
 def search(graph: Graph, walk: Walk, start: String, effect: Effect) -> List[List[String]]
   callers: Map[String, String] = {}
   callers = callers.put(start, start)
@@ -1137,6 +1144,11 @@ def search(graph: Graph, walk: Walk, start: String, effect: Effect) -> List[List
 
       callers = callers.put(callee, key)
       if has?(graph, walk.families, callee, effect)
+        found = found.push(path_to(callers, start, callee))
+        return found if not walk.all
+      elsif effect == Effect.Blocks and not defined?(graph, callee) and takes_locks?(graph, key, callee)
+        # A callee the project does not define here whose annotated locks are not all short: the call itself is the
+        # blocking take, as a library take is.
         found = found.push(path_to(callers, start, callee))
         return found if not walk.all
       elsif defined?(graph, callee)

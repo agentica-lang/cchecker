@@ -247,10 +247,11 @@ system call does, and `CC_HOT` still counts the call. A call of a helper marked
 `CC_ACQUIRES` counts as a take of the class of the lock it marks: `queue.mu`
 for `CC_ACQUIRES(q->mu)`, and for `CC_ACQUIRES(*m)` on a mutex pointer the class
 of the field or global passed for `m` (`take_it(&q->mu)`), so `short_locks` can
-name a class taken only through such a helper. A lock the rules cannot tell is
-not short: one named through a parameter in a direct take, or through a local
-that points to it (a helper's parameter tells its class when the argument does,
-as above).
+name a class taken only through such a helper. If a helper acquires several
+locks and any of them cannot be told, a call of it is not short. A lock the rules
+cannot tell is not short: one named through a parameter in a direct take, or
+through a local that points to it (a helper's parameter tells its class when the
+argument does, as above).
 A lock wrapper is assumed short with `CC_ASSUME_SHORT` or `[assume] short`. A
 class of `short_locks` that no lock of the compile database has is an error.
 

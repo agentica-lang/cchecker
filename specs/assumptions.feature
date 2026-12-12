@@ -233,6 +233,71 @@ Feature: What the project assumes of its functions
       | both short         | ["queue.mu", "queue.big"]         | 0    | does not include |
       | only mu short      | ["queue.mu"]                      | 1    | includes         |
 
+  Scenario: A helper that takes another lock beside its own is not exempted
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { CC_NO_SYSCALL_UNDER() pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      CC_ACQUIRES(q->mu) void lock_gate(struct queue *q) { pthread_mutex_lock(&q->mu); pthread_mutex_lock(&q->big); q->n++; pthread_mutex_unlock(&q->big); }
+      CC_RELEASES(q->mu) void unlock_gate(struct queue *q) { pthread_mutex_unlock(&q->mu); }
+      CC_SHORT void tick(struct queue *q) { lock_gate(q); unlock_gate(q); }
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is 1
+    And the output includes:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+  Scenario: A helper with a lock that cannot be told is not short
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { CC_NO_SYSCALL_UNDER() pthread_mutex_t mu; int n; };
+      struct impl;
+      CC_ACQUIRES(q->mu, i->mu) void lock_both(struct queue *q, struct impl *i);
+      CC_RELEASES(q->mu, i->mu) void unlock_both(struct queue *q, struct impl *i);
+      CC_SHORT void tick(struct queue *q, struct impl *i) { lock_both(q, i); q->n++; unlock_both(q, i); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is 1
+    And the output includes:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+  Scenario: A defined helper with a lock that cannot be told is not short
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { CC_NO_SYSCALL_UNDER() pthread_mutex_t mu; int n; };
+      CC_ACQUIRES(q->mu, *m) void lock_both(struct queue *q, pthread_mutex_t *m) { pthread_mutex_lock(&q->mu); pthread_mutex_lock(m); }
+      CC_RELEASES(q->mu, *m) void unlock_both(struct queue *q, pthread_mutex_t *m) { pthread_mutex_unlock(&q->mu); pthread_mutex_unlock(m); }
+      CC_SHORT void tick(struct queue *q, pthread_mutex_t *m) { lock_both(q, m); q->n++; unlock_both(q, m); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is 1
+    And the output includes:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
   Scenario Outline: A short lock leaves the other rules and the other locks as they are (<case>)
     Given the C file "rest.c" holds:
       """
