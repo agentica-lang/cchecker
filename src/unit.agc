@@ -43,9 +43,10 @@ enum Target
 end
 
 ## A call of `caller`, a function key. A call through a slot has the place of the call, so the path rules find the
-## functions that a call of a pointer under a lock reaches. A call that takes a lock (`Known.TAKES`) has the class of
-## its lock in `lock` (`queue.mu`, or a global), "" when the rules cannot tell. A call of `Known.FLAG_ARGUMENTS` has
-## the value of its flags in `flags` when they are a constant, else -1, and `named` says that they name the flag that
+## functions that a call of a pointer under a lock reaches. A call that takes a lock (`Known.TAKES`, or a helper
+## marked CC_ACQUIRES) has the class of its lock in `lock` (`queue.mu`, or a global), "" when the rules cannot tell.
+## A call of `Known.FLAG_ARGUMENTS` has the value of its flags in `flags` when they are a constant, else -1, and
+## `named` says that they name the flag that
 ## makes it return at once as a constant of an enum.
 struct Call
   caller: String
@@ -157,7 +158,7 @@ def read_with(decls: JSON.Value, acquires: List[String], releases: List[String],
       "FunctionDecl" ->
         function = function_of(tables, node)
         functions = functions.push(function)
-        found = in_function(tables, function.key, node, found)
+        found = in_function(tables, ctx.callees, function.key, node, found)
         own = paired(ctx, tables, function)
         if function.defined and (Flow.locks?(own, node) or Flow.owns?(own, function.key, node))
           if Ast.size_of(node, MAX_BODY_NODES) > MAX_BODY_NODES
@@ -333,6 +334,8 @@ struct Scope
   locals: Set[String]
   # The bodies of the function, where a flag in a local variable gets its values.
   bodies: List[JSON.Value] = []
+  # What the functions of the unit say about locks, so a call of a helper marked CC_ACQUIRES records its class.
+  callees: Map[String, Flow.Callee] = {}
 end
 
 # What a walk found so far.
@@ -1596,7 +1599,13 @@ def noreturn?(node: JSON.Value) -> Bool
   Ast.children(node).any? do |child| NORETURN_ATTRS.include?(Ast.kind(child)) end or Ast.noreturn_type?(node)
 end
 
-def in_function(tables: Tables, key: String, node: JSON.Value, found: Found) -> Found
+def in_function(
+  tables: Tables,
+  callees: Map[String, Flow.Callee],
+  key: String,
+  node: JSON.Value,
+  found: Found,
+) -> Found
   params: Map[String, Int] = {}
   parameters = Ast.children(node).select do |child| Ast.kind(child) == "ParmVarDecl" end
   for i in 0...parameters.size
@@ -1607,7 +1616,7 @@ def in_function(tables: Tables, key: String, node: JSON.Value, found: Found) -> 
   locals_found = Flow.descendants(bodies).select do |n| Ast.kind(n) == "VarDecl" end
   locals = Set.new(locals_found.map do |n| Ast.text(n, "name") end)
 
-  scope = Scope(caller: key, params: params, locals: locals, bodies: bodies)
+  scope = Scope(caller: key, params: params, locals: locals, bodies: bodies, callees: callees)
   walked = found
   for body in bodies
     walked = walk(tables, scope, body, walked)
@@ -1660,6 +1669,10 @@ def with_call(tables: Tables, scope: Scope, node: JSON.Value, found: Found) -> F
       call = call.with(lock: lock_class(slot_of(tables, scope, parts[1]).unwrap_or("")))
     end
 
+    if call.lock == ""
+      call = call.with(lock: annotated_lock_class(tables, scope, key, parts))
+    end
+
     # The flags of a call that a flag makes return at once, as the place of its argument says.
     at = Known.FLAG_ARGUMENTS.get(Ast.referenced_name(callee)).unwrap_or(-1)
     if at >= 0 and at + 1 < parts.size
@@ -1683,6 +1696,40 @@ def with_call(tables: Tables, scope: Scope, node: JSON.Value, found: Found) -> F
       found.with(calls: found.calls.push(call))
     none -> found
   end
+end
+
+# The class of a lock a call takes by a plain CC_ACQUIRES of the callee: the class of the annotation when it has one,
+# else the class of the field or global passed at the parameter the lock names. "" when no class can be told. A call
+# records one lock, so a helper that acquires several locks gives only the first class that can be told.
+def annotated_lock_class(tables: Tables, scope: Scope, key: String, parts: List[JSON.Value]) -> String
+  case scope.callees.get(key)
+    some(callee) ->
+      for lock in callee.locks
+        next if not lock.takes or lock.flag != "" or lock.tries or lock.pair != ""
+
+        return lock.class if lock.class != ""
+
+        at = param_at(lock)
+        if at >= 0 and at + 1 < parts.size
+          klass = lock_class(slot_of(tables, scope, parts[at + 1]).unwrap_or(""))
+          return klass if klass != ""
+        end
+      end
+
+      ""
+    none -> ""
+  end
+end
+
+# The place of the parameter a lock text starts from, in the names its declaration carried; -1 when it names none.
+def param_at(lock: Flow.Annotated) -> Int
+  path = Flow.shown_of(lock.text).replace("*", "").replace("->", ".").split(".")
+  root = path.first.split("[").first
+  for i in 0...lock.params.size
+    return i if root != "" and lock.params[i] == root
+  end
+
+  -1
 end
 
 # The callbacks of a call of libuv that runs them on the loop. A null pointer (`NULL`, 0) is no callback.

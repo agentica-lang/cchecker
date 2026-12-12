@@ -152,6 +152,35 @@ Feature: What the project assumes of its functions
       | a static by file   |                       | pthread_mutex_lock(&mine); pthread_mutex_unlock(&mine);                                   | short_locks = ["mine@lock.c"] | 0  |
       | a wrapper assumed  |                       | lock_big(q); pthread_mutex_unlock(&q->big);                                               |                            | 0    |
 
+  Scenario Outline: A lock taken through a CC_ACQUIRES helper (<case>)
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      CC_ACQUIRES(*m) void take_it(pthread_mutex_t *m) { pthread_mutex_lock(m); }
+      CC_RELEASES(*m) void drop_it(pthread_mutex_t *m) { pthread_mutex_unlock(m); }
+      <more>
+      CC_SHORT void tick(struct queue *q) { take_it(<lock>); q->n++; drop_it(<lock>); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is <exit>
+    And the output <found>:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+    Examples:
+      | case       | lock     | more                                                                                                           | exit | found            |
+      | named      | &q->mu   |                                                                                                                  | 0    | does not include |
+      | another    | &q->big  | void bump(struct queue *q) { pthread_mutex_lock(&q->mu); q->n++; pthread_mutex_unlock(&q->mu); }              | 1    | includes         |
+
   Scenario Outline: A short lock leaves the other rules and the other locks as they are (<case>)
     Given the C file "rest.c" holds:
       """
@@ -206,6 +235,28 @@ Feature: What the project assumes of its functions
       """
       no function, lock or field of the compile database is named queue.mux (assume.short_locks)
       """
+
+  Scenario: A class taken only through a CC_ACQUIRES helper can be named in [assume] short_locks
+    Given the C file "lock.c" holds:
+      """
+      #include <pthread.h>
+      #include "cchecker.h"
+      struct queue { pthread_mutex_t mu; int n; };
+      CC_ACQUIRES(*m) void take_it(pthread_mutex_t *m) { pthread_mutex_lock(m); }
+      CC_RELEASES(*m) void drop_it(pthread_mutex_t *m) { pthread_mutex_unlock(m); }
+      void tick(struct queue *q) { take_it(&q->mu); q->n++; drop_it(&q->mu); }
+      """
+    And the file "compile_commands.json" holds:
+      """
+      [{"directory": ".", "file": "lock.c", "arguments": ["cc", "-c", "lock.c", "-I../../../include"]}]
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules"
+    Then the exit code is 0
 
   Scenario: A name of [assume] holds for the static functions of that name in every file
     Given the C file "a.c" holds:

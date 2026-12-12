@@ -344,7 +344,7 @@ def graph_of(units: List[Unit]) -> Graph
       end
 
       case call.target
-        Target.Direct(to) if Known.TAKES.include?(name_of_key(functions, to)) ->
+        Target.Direct(to) if call.lock != "" or Known.TAKES.include?(name_of_key(functions, to)) ->
           at = "#{call.caller}>#{to}"
           locks = locks.put(at, locks.get(at).unwrap_or([]).push(call.lock))
         Target.Direct(to) if Known.FLAG_ARGUMENTS.key?(name_of_key(functions, to)) ->

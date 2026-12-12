@@ -4,6 +4,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- A call of a helper marked `CC_ACQUIRES(...)` counts as a take of that lock's class: `[assume] short_locks` can name
+  a class taken only through such a helper, and the short rule judges the call by that class.
+
 ### Changed
 
 - CI runs on Agentica 0.35.0; the baseline file is written to a temporary file and swapped in with `Path.replace`.
