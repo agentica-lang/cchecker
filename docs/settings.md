@@ -151,10 +151,11 @@ the working directory), and a run without `--json` says how many in one line on
 standard error, so a root is never lost without a word.
 
 A finding of an inferred root has its place in `root` of `--json` (`callback of
-uv_read_start at src/net.c:41`), and the printed line ends with it:
+uv_read_start at src/net.c:41`), and the printed line ends with the root and
+source parts, in that order:
 
 ```text
-src/net.c:12:13 CC-EFFECT-SHORT-BLOCKS short function on_read reaches the blocking call write: on_read -> write (root: callback of uv_read_start at src/net.c:41)
+src/net.c:12:13 CC-EFFECT-SHORT-BLOCKS short function on_read reaches the blocking call write: on_read -> write (root: callback of uv_read_start at src/net.c:41) (source: libuv_callbacks_short+libc_blocking)
 ```
 
 The root is not part of the message, as the path is not: the baseline matches

@@ -1,0 +1,6 @@
+bench: findings: 34
+bench: CC-EFFECT-SHORT-BLOCKS: 25
+bench: CC-PATH-LOCK-NOT-HELD: 3
+bench: CC-PATH-LOCK-NOT-RELEASED: 6
+bench: tool errors: 0
+bench: unchecked files: 0

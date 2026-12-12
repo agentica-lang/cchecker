@@ -190,7 +190,7 @@ Feature: Roots inferred from libuv callbacks
     Then the exit code is 1
     And the output includes:
       """
-      on_tick -> sleep (root: callback of uv_timer_start at loop.c:6)
+      on_tick -> sleep (root: callback of uv_timer_start at loop.c:6) (source: libuv_callbacks_short+libc_blocking)
       """
 
   Scenario Outline: A callback that cchecker cannot follow to a function is listed

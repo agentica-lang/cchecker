@@ -2,9 +2,11 @@
 
 ## Output
 
-A finding is one line, `file:line:column CODE message`, then a summary line and
-a line for each stale entry of the baseline (see
-[Baseline](suppressions.md#baseline)). `--json` prints one object:
+A finding is one line, `file:line:column CODE message`, with its call path, inferred
+root and `[library]` source after it when it has them, then a summary line, a line
+counting the findings by code when there are any, and a line for each stale entry
+of the baseline (see [Baseline](suppressions.md#baseline)). `--json` prints one
+object:
 
 - `clean`;
 - `findings`: each has `code`, `tool`, `file`, `line`, `column`, `message`,
@@ -16,7 +18,8 @@ a line for each stale entry of the baseline (see
 - `errors`: a tool that did not run or could not compile a file (`tool`, `file`
   and `message`);
 - `skipped`: the files outside the working directory, which were not run;
-- `suppressed` (see [Suppressions](suppressions.md#suppressions));
+- `suppressed`: each finding a suppression took out, with its `reason` and its
+  `path`, `root` and `source` (see [Suppressions](suppressions.md#suppressions));
 - `config`: the settings file that was read, or `"defaults"` (see
   [Settings](settings.md));
 - `unresolved_callbacks` (see [Roots](settings.md#roots));
@@ -27,6 +30,11 @@ a line for each stale entry of the baseline (see
   baseline (`tool`, `baseline` and `current`; see
   [Baseline](suppressions.md#versions-of-the-tools));
 - `folded`: the repeated entries left out (see [Options](#options));
+- `unknown_targets`: the targets whose flags the rules do not know, of the units
+  that call one with a constant flag, so such a call counts as blocking; empty
+  when every target is known or `libc_nonblocking_flags = false` in
+  [Settings](settings.md#library), and a `""` entry means clang printed no
+  target;
 - from the rules, `incomplete_functions` and `skipped_declarations` (see
   [Rules](rules.md)), and `inferred_short_locks`, only with
   `short_lock_sections` on (see [Settings](settings.md)).
