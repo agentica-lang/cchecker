@@ -78,7 +78,8 @@ BENCH_JOBS ?=
 
 .PHONY: bench
 
-# The rules on the C VM of Agentica (bench/run.sh): its wall time and peak RSS. It fetches Agentica into .bench/.
+# The rules on the C VM of Agentica (bench/run.sh): its wall time, peak RSS and the classification of its findings,
+# diffed against the golden bench/findings.txt when one is committed. It fetches Agentica into .bench/.
 bench:
 	@sh bench/run.sh $(AGENTICA_BENCH_COMMIT) $(BENCH_JOBS)
 

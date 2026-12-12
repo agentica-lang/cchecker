@@ -61,6 +61,11 @@ if [ "$status" -gt 1 ]; then
   echo "bench: cchecker failed ($status); see $out/report.json" >&2
   exit "$status"
 fi
+# A file that was not checked would make the numbers smaller than they are.
+if ! grep -q '"unchecked_files":\[\]' "$out/report.json"; then
+  echo "bench: some files were not checked (unchecked_files of $out/report.json)" >&2
+  exit 2
+fi
 # Classify the findings: count them in the one-line JSON of the report with grep/sort/uniq, by the arrays around
 # them (`findings` before `baselined`, `errors` before `skipped`, `unchecked_files` before `version_changes`).
 findings_json=$(sed -n 's/.*"findings":\[\(.*\)\],"baselined":.*/\1/p' "$out/report.json")
@@ -72,7 +77,7 @@ unchecked_files=$(printf '%s' "$unchecked_json" | grep -o '"file":"' | wc -l | t
 summary="$out/findings-summary.txt"
 {
   echo "bench: findings: $total"
-  printf '%s\n' "$findings_json" | grep -o '"code":"[^"]*"' | sort | uniq -c | sed 's/^ *\([0-9][0-9]*\) "code":"\(.*\)"$/bench: \2: \1/'
+  printf '%s\n' "$findings_json" | grep -o '"code":"[^"]*"' | LC_ALL=C sort | uniq -c | sed 's/^ *\([0-9][0-9]*\) "code":"\(.*\)"$/bench: \2: \1/'
   echo "bench: tool errors: $tool_errors"
   echo "bench: unchecked files: $unchecked_files"
 } > "$summary"
@@ -82,11 +87,6 @@ if [ "${BENCH_UPDATE_FINDINGS:-}" = "1" ]; then
   echo "bench: updated $root/bench/findings.txt"
 elif [ -f "$root/bench/findings.txt" ] && ! diff -u "$root/bench/findings.txt" "$summary"; then
   echo "bench: findings differ from bench/findings.txt (rerun with BENCH_UPDATE_FINDINGS=1 to update it)" >&2
-  exit 2
-fi
-# A file that was not checked would make the numbers smaller than they are.
-if ! grep -q '"unchecked_files":\[\]' "$out/report.json"; then
-  echo "bench: some files were not checked (unchecked_files of $out/report.json)" >&2
   exit 2
 fi
 echo "bench: $(tail -n 1 "$out/time.txt")"
