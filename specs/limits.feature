@@ -367,6 +367,32 @@ Feature: Time and memory on large generated inputs
       "code":"CC-PATH-LOCK-ORDER"
       """
 
+  Scenario: A lock taken in a loop past the clamp, released twice, stays in its bounds
+    The count clamps at two and the lock stays clamped, so the state at the head of the loop repeats and the walk
+    ends; the path that took it three times and released it twice still owes a release.
+
+    Given the C file "loop.c" holds:
+      """
+      #include <pthread.h>
+      struct queue { pthread_mutex_t mu; int n; };
+      void f(struct queue *q) {
+        for (int i = 0; i < q->n; i++)
+          pthread_mutex_lock(&q->mu);
+        pthread_mutex_unlock(&q->mu);
+        pthread_mutex_unlock(&q->mu);
+      }
+      """
+    When I run cchecker with "--tools rules --json $DIR/loop.c" in at most 1500 MiB and 20 seconds
+    Then the exit code is 1
+    And the output includes:
+      """
+      "code":"CC-PATH-LOCK-NOT-RELEASED"
+      """
+    And the output includes:
+      """
+      "incomplete_functions":[]
+      """
+
   Scenario: A local struct of eight CC_OWNS fields set under conditions stays in its bounds
     Given the C file "fields.c" holds:
       """
