@@ -32,7 +32,9 @@ object:
 - `folded`: the repeated entries left out (see [Options](#options));
 - `unknown_targets`: the targets whose flags the rules do not know, of the units
   that call one with a constant flag, so such a call counts as blocking; empty
-  when every target is known, and a `""` entry means clang printed no target;
+  when every target is known or `libc_nonblocking_flags = false` in
+  [Settings](settings.md#library), and a `""` entry means clang printed no
+  target;
 - from the rules, `incomplete_functions` and `skipped_declarations` (see
   [Rules](rules.md)), and `inferred_short_locks`, only with
   `short_lock_sections` on (see [Settings](settings.md)).
