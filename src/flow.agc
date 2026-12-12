@@ -33,7 +33,8 @@ end
 
 ## A call of a function, by name and key (`name@file` for a static one), and what it does to the locks: those it takes,
 ## releases, and waits on (a condition wait gives its lock back while it waits). A call through a function pointer
-## (`pointer`) has the text of the pointer as its name and no key. `tried` is a trylock, which never waits for its lock.
+## (`pointer`) has the text of the pointer as its name and no key. `tried` is a trylock, which never waits for its
+## lock.
 ## For ownership: the pointers that own which it frees and which it takes (`hands`), whether it returns an owned
 ## value that nothing keeps (`lost`), those it frees through their address (`clears`, `free_and_null(&p)`), which
 ## are freed or null after it, and those whose address it gets at a CC_OWNS_OUT parameter (`fills`), which own what
@@ -193,10 +194,10 @@ struct Body
 end
 
 ## A lock of a CC_ACQUIRES (`takes`) or a CC_RELEASES, as written, with the names of the parameters of the
-## declaration that carries it; or the lock of a CC_PAIR that a set takes and its restore (`pair`) releases. A lock of a
-## CC_ACQUIRES_IF or a CC_RELEASES_IF has the parameter of its flag (`flag`): the call takes the lock only where it set
-## `*flag` to a value other than 0, and releases it only where `flag` is not 0. A lock of a CC_TRIES (`tries`) is taken
-## where the call returns 0, as a trylock does.
+## declaration that carries it; or the lock of a CC_PAIR that a set takes and its restore (`pair`) releases. A lock
+## of a CC_ACQUIRES_IF or a CC_RELEASES_IF has the parameter of its flag (`flag`): the call takes the lock only
+## where it set `*flag` to a value other than 0, and releases it only where `flag` is not 0. A lock of a CC_TRIES
+## (`tries`) is taken where the call returns 0, as a trylock does.
 struct Annotated
   text: String
   params: List[String]
@@ -557,6 +558,15 @@ end
 def zero?(node: JSON.Value) -> Bool
   bare = see_through(node)
   Ast.kind(bare) == "IntegerLiteral" and Ast.text(bare, "value") == "0"
+end
+
+## The value of a bool literal (`true`/`false`: a keyword of C23, a macro of the integer literals before), or none
+## for another expression, through casts and parentheses.
+def bool_of(node: JSON.Value) -> Optional[Bool]
+  bare = see_through(node)
+  return none if Ast.kind(bare) != "CXXBoolLiteralExpr"
+
+  some(Ast.flag?(bare, "value"))
 end
 
 ## Returns a type without the qualifiers at its end, and out of `_Atomic(...)`: `char *` for `char *const volatile`.
@@ -3132,6 +3142,13 @@ def released_split(b: Builder, place_fact: Fact, arg: JSON.Value, preds: List[In
     return Split(b: b, yes: preds, no: [])
   end
 
+  flag = bool_of(bare)
+  if flag.some?
+    return Split(b: b, yes: preds, no: []) if flag.unwrap!
+
+    return Split(b: b, yes: [], no: preds)
+  end
+
   fact = fact_of(b, bare).with(line: place_fact.line, column: place_fact.column, quiet: true)
   yes = add(b, Event.Branch(fact), preds)
   no = add(yes.b, Event.Branch(fact.with(value: not fact.value)), preds)
@@ -3400,6 +3417,13 @@ def condition(b: Builder, node: JSON.Value, preds: List[Int]) -> Split
     return Split(b: b, yes: [], no: preds) if Ast.text(bare, "value") == "0"
 
     return Split(b: b, yes: preds, no: [])
+  end
+
+  flag = bool_of(bare)
+  if flag.some?
+    return Split(b: b, yes: preds, no: []) if flag.unwrap!
+
+    return Split(b: b, yes: [], no: preds)
   end
 
   # `(r = pthread_mutex_trylock(&m)) != 0`: the result kept in `r`, then the test of `r`.
@@ -3744,11 +3768,17 @@ end
 # variable as a fact of its own, when a test of it guards a lock (`guarded_of`); any other write gives none.
 def constant_written(b: Builder, key: String, value: JSON.Value, preds: List[Int]) -> Built
   bare = see_through(value)
+  flag = bool_of(bare)
   number = ""
-  case Ast.kind(bare)
-    "IntegerLiteral" -> number = Ast.text(bare, "value")
-    "CharacterLiteral" -> number = "#{Ast.number(bare, "value")}"
-    _ -> number = ""
+  if flag.some?
+    number = "0"
+    if flag.unwrap!
+      number = "1"
+    end
+  elsif Ast.kind(bare) == "IntegerLiteral"
+    number = Ast.text(bare, "value")
+  elsif Ast.kind(bare) == "CharacterLiteral"
+    number = "#{Ast.number(bare, "value")}"
   end
 
   return Built(b: b, exits: preds) if number == "" or not keeps?(b, key) or not b.guarded.include?(key)

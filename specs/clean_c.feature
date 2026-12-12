@@ -494,3 +494,49 @@ Feature: C that must stay clean
       | helper that does nothing on the side of its flag | the write before the test of the flag | CC-PATH-SYSCALL-UNDER-LOCK | struct qq { CC_NO_SYSCALL_UNDER() pthread_mutex_t mu; int fd; }; long write(int, const void *, unsigned long); CC_RELEASES_IF(q->mu, held) void unlock_if(struct qq *q, bool held) { write(q->fd, "x", 1); if (held) pthread_mutex_unlock(&q->mu); } void f(struct qq *a, struct qq *b) { pthread_mutex_lock(&a->mu); unlock_if(b, false); pthread_mutex_unlock(&a->mu); } |
       | flagged helper that waits on the lock passed to it | another lock passed | CC-PATH-SYSCALL-UNDER-LOCK | pthread_cond_t cv; CC_RELEASES_IF(m, held) void wait_if(pthread_mutex_t *m, bool held) { pthread_cond_wait(&cv, m); if (held) pthread_mutex_unlock(m); } CC_NO_SYSCALL_UNDER(lk) void f(pthread_mutex_t *lk, pthread_mutex_t *other) { pthread_mutex_lock(lk); wait_if(other, false); pthread_mutex_unlock(lk); } |
       | nested flagged helper that waits on the lock passed down | another lock passed down | CC-PATH-SYSCALL-UNDER-LOCK | pthread_cond_t cv; struct qq { pthread_mutex_t mu; }; CC_RELEASES_IF(m, held) void wait_if(pthread_mutex_t *m, bool held) { pthread_cond_wait(&cv, m); if (held) pthread_mutex_unlock(m); } CC_RELEASES_IF(q->mu, held) void wait_q(struct qq *q, struct qq *p, bool held) { wait_if(&p->mu, held); } CC_NO_SYSCALL_UNDER(b->mu) void f(struct qq *b, struct qq *c) { pthread_mutex_lock(&b->mu); wait_q(b, c, false); pthread_mutex_unlock(&b->mu); } |
+
+  Scenario Outline: A common idiom with a C23 bool flag gives no finding (<case>)
+    Given the C file "clean.c" holds:
+      """
+      #include <pthread.h>
+      #include <stdbool.h>
+      #include "cchecker.h"
+      struct qq { pthread_mutex_t mu; };
+      CC_RELEASES_IF(q->mu, held) void unlock_if(struct qq *q, bool held);
+      <code>
+      """
+    When I run cchecker with "--tools rules --json $DIR/clean.c -- -I../include -std=c23"
+    Then the exit code is 0
+
+    Examples:
+      | case                             | code                                                                                                  |
+      | true flag releases the lock      | void f(struct qq *q) { pthread_mutex_lock(&q->mu); unlock_if(q, true); }                            |
+      | false flag releases nothing      | void f(struct qq *q) { unlock_if(q, false); }                                                       |
+      | true condition releases the lock | void f(struct qq *q) { pthread_mutex_lock(&q->mu); if (true) pthread_mutex_unlock(&q->mu); }        |
+      | false condition skips the unlock | void f(struct qq *q) { if (false) pthread_mutex_unlock(&q->mu); }                                   |
+      | bool flag set true releases      | void f(struct qq *q) { bool held = true; pthread_mutex_lock(&q->mu); if (held) pthread_mutex_unlock(&q->mu); } |
+      | bool flag set false skips        | void f(struct qq *q) { bool held = false; if (!held) { } else pthread_mutex_unlock(&q->mu); }       |
+
+  Scenario Outline: The same C23 bool idiom with one change gives a finding (<case>: <change>)
+    Given the C file "clean.c" holds:
+      """
+      #include <pthread.h>
+      #include <stdbool.h>
+      #include "cchecker.h"
+      struct qq { pthread_mutex_t mu; };
+      CC_RELEASES_IF(q->mu, held) void unlock_if(struct qq *q, bool held);
+      <code>
+      """
+    When I run cchecker with "--tools rules --json $DIR/clean.c -- -I../include -std=c23"
+    Then the exit code is 1
+    And the output includes:
+      """
+      {"code":"<finding>","tool":"rules","file":"$DIR/clean.c","line":6,
+      """
+
+    Examples:
+      | case                        | change                     | finding                   | code                                                                                                          |
+      | true flag releases the lock | released twice             | CC-PATH-LOCK-NOT-HELD     | void f(struct qq *q) { pthread_mutex_lock(&q->mu); unlock_if(q, true); pthread_mutex_unlock(&q->mu); }        |
+      | true flag releases the lock | the flag is false          | CC-PATH-LOCK-NOT-RELEASED | void f(struct qq *q) { pthread_mutex_lock(&q->mu); unlock_if(q, false); }                                      |
+      | true condition releases the lock | the condition is false | CC-PATH-LOCK-NOT-RELEASED | void f(struct qq *q) { pthread_mutex_lock(&q->mu); if (false) pthread_mutex_unlock(&q->mu); }                 |
+      | bool flag set true releases | the flag is set false      | CC-PATH-LOCK-NOT-RELEASED | void f(struct qq *q) { bool held = false; pthread_mutex_lock(&q->mu); if (held) pthread_mutex_unlock(&q->mu); } |

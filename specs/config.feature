@@ -232,6 +232,47 @@ Feature: The settings of a project
     When I run cchecker in its folder with "--tools rules blocks.c"
     Then the exit code is 0
 
+  Scenario: An assumed wrapper that names a function the C marks as tries or acquires-if is an error
+    Given the C file "a.c" holds:
+      """
+      #include <pthread.h>
+      #include <stdbool.h>
+      #include "cchecker.h"
+      pthread_mutex_t mu;
+      CC_TRIES(mu) int grab(pthread_mutex_t *m) { return pthread_mutex_trylock(m); }
+      CC_ACQUIRES_IF(mu, *locked) void lock_if(pthread_mutex_t *m, bool *locked);
+      CC_ACQUIRES(mu) void take(pthread_mutex_t *m);
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      acquires = ["grab(0)"]
+      """
+    When I run cchecker in its folder with "--tools rules --json a.c -- -I../../../include"
+    Then the exit code is 2
+    And the errors include:
+      """
+      grab: assume.acquires names a function marked CC_TRIES
+      """
+    Given the file "cchecker.toml" holds:
+      """
+      [assume]
+      tries = ["lock_if(0)"]
+      """
+    When I run cchecker in its folder with "--tools rules --json a.c -- -I../../../include"
+    Then the exit code is 2
+    And the errors include:
+      """
+      lock_if: assume.tries names a function marked CC_ACQUIRES_IF
+      """
+    Given the file "cchecker.toml" holds:
+      """
+      [assume]
+      acquires = ["take(0)"]
+      """
+    When I run cchecker in its folder with "--tools rules --json a.c -- -I../../../include"
+    Then the exit code is 0
+
   Scenario Outline: Each family of library knowledge can be turned off
     Given the C file "family.c" holds:
       """
