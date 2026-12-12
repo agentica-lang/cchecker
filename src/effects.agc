@@ -1104,7 +1104,8 @@ end
 # defines (one it does not define is a call of a library), not into one that the project assumes away (`cut?`), and
 # not into one that never returns or is cold unless `walk.follow_cold`: that call is an error exit, not the path the
 # rule is about. A call that takes a short lock is not counted; when its callee is defined the walk still reads it
-# after its take, whose own annotated take is not counted again. An undefined callee with recorded locks that are
+# after its take, whose own annotated take is not counted again (a defined callee on that take is entered suppressed
+# and read likewise). An undefined callee with recorded locks that are
 # not all short is counted itself, as a library take is; a later call of an already-read defined helper counts when
 # its own edge takes a lock that is not short.
 def search(graph: Graph, walk: Walk, start: String, effect: Effect) -> List[List[String]]
@@ -1143,8 +1144,18 @@ def search(graph: Graph, walk: Walk, start: String, effect: Effect) -> List[List
 
       next if cut?(graph, walk, callee, effect, not walk.follow_cold)
 
-      # The take a helper reached through a short edge makes itself was judged at that edge: not counted again here.
-      next if effect == Effect.Blocks and suppressed.include?(key) and own_take?(graph, key, callee)
+      if effect == Effect.Blocks and suppressed.include?(key) and own_take?(graph, key, callee)
+        # The take a helper reached through a short edge makes itself was judged at that edge: not counted again here,
+        # but a defined callee is still read after its take, entered suppressed as the helper was.
+        if defined?(graph, callee) and not has?(graph, walk.families, callee, effect)
+          callers = callers.put(callee, key)
+          suppressed = suppressed.add(callee)
+          queue = queue.push(callee)
+          next
+        end
+
+        next if not defined?(graph, callee)
+      end
 
       if effect == Effect.Blocks and short_takes?(graph, walk, key, callee)
         # A defined callee is read after its take, which may block; an undefined one is judged by the edge alone. A

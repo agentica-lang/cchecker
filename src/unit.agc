@@ -46,7 +46,8 @@ end
 ## functions that a call of a pointer under a lock reaches. A call that takes a lock (`Known.TAKES`, or a helper
 ## marked CC_ACQUIRES) has the classes of its locks in `locks` (`queue.mu`, or a global; "" for a lock of a known
 ## take that the rules cannot tell, and none for another call). `own_take` says the call is where its caller itself
-## takes a lock its plain CC_ACQUIRES names, by the full path of its argument. A call of `Known.FLAG_ARGUMENTS` has
+## takes a lock its plain CC_ACQUIRES names, by the full path of its argument: for a known take that argument, for
+## a call of a helper every lock the helper acquires so forwarded. A call of `Known.FLAG_ARGUMENTS` has
 ## the value of its flags in `flags` when they are a constant, else -1, and `named` says that they name the flag that
 ## makes it return at once as a constant of an enum.
 struct Call
@@ -1679,6 +1680,9 @@ def with_call(tables: Tables, scope: Scope, node: JSON.Value, found: Found) -> F
       classes = annotated_lock_classes(tables, scope, key, parts)
       if not classes.empty?
         call = call.with(locks: classes)
+        if forwards_all?(tables, scope, key, parts)
+          call = call.with(own_take: true)
+        end
       end
     end
 
@@ -1762,6 +1766,50 @@ def implements_take?(tables: Tables, scope: Scope, argument: JSON.Value) -> Bool
       callee.locks.any? do |lock|
         plain = lock.takes and lock.flag == "" and not lock.tries and lock.pair == ""
         plain and at < lock.params.size and lock_path(lock) == [lock.params[at]].concat(path.drop(1))
+      end
+
+    none -> false
+  end
+end
+
+# Whether a call of `key` forwards every lock of its plain CC_ACQUIRES marks to a lock the caller itself takes: for
+# each such lock, the argument passed at its parameter (by place) forwards it, by `forwards_lock?`. A lock that
+# names no parameter, or that the call passes nothing for, is not forwarded. The graph then ANDs this over the calls
+# of each edge, as it does for a known take's `own_take`.
+def forwards_all?(tables: Tables, scope: Scope, key: String, parts: List[JSON.Value]) -> Bool
+  case scope.callees.get(key)
+    some(callee) ->
+      plain = callee.locks.select do |lock| lock.takes and lock.flag == "" and not lock.tries and lock.pair == "" end
+
+      return false if plain.empty?
+
+      plain.all? do |lock|
+        at = param_at(lock)
+        at >= 0 and at + 1 < parts.size and forwards_lock?(tables, scope, lock, parts[at + 1])
+      end
+
+    none -> false
+  end
+end
+
+# Whether the argument passed for a callee's plain lock `lock` forwards a lock the caller itself takes: the callee
+# lock instantiated at the argument (the argument put for its root, its tail kept: `*p->big` at `g` is `g->big`, and
+# `*m` at `&x->mu` is `x->mu`) is a lock path of the caller, with its root put by place as in `implements_take?`.
+# Testing the argument alone would match `*g` for `*p->big` at `g`, although the instantiated lock `g->big` is one
+# the caller never takes.
+def forwards_lock?(tables: Tables, scope: Scope, lock: Flow.Annotated, argument: JSON.Value) -> Bool
+  case scope.callees.get(scope.caller)
+    some(caller) ->
+      at = root_param_at(scope, argument)
+      return false if at < 0
+
+      arg = arg_path(tables, scope, argument)
+      return false if arg.empty?
+
+      path = arg.concat(lock_path(lock).drop(1))
+      caller.locks.any? do |own|
+        plain = own.takes and own.flag == "" and not own.tries and own.pair == ""
+        plain and at < own.params.size and lock_path(own) == [own.params[at]].concat(path.drop(1))
       end
 
     none -> false
