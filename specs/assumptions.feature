@@ -251,6 +251,37 @@ Feature: What the project assumes of its functions
       "CC-EFFECT-SHORT-BLOCKS"
       """
 
+  Scenario Outline: A helper reached through a short lock is judged on a later long route too (<case>)
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      CC_ACQUIRES(*m) void lock_it(pthread_mutex_t *m) { pthread_mutex_lock(m); }
+      CC_RELEASES(*m) void unlock_it(pthread_mutex_t *m) { pthread_mutex_unlock(m); }
+      void via_short(struct queue *q) { lock_it(&q->mu); unlock_it(&q->mu); }
+      void via_big(struct queue *q) { lock_it(&q->big); unlock_it(&q->big); }
+      CC_SHORT void tick(struct queue *q) { <calls> }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is <exit>
+    And the output <found>:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+    Examples:
+      | case       | calls                          | exit | found            |
+      | short first | via_short(q); via_big(q);     | 1    | includes         |
+      | big first   | via_big(q); via_short(q);     | 1    | includes         |
+      | both short  | via_short(q); via_short(q);   | 0    | does not include |
+
   Scenario: A helper with a lock that cannot be told is not short
     Given the C file "lock.c" holds:
       """

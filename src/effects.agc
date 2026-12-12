@@ -1105,7 +1105,8 @@ end
 # not into one that never returns or is cold unless `walk.follow_cold`: that call is an error exit, not the path the
 # rule is about. A call that takes a short lock is not counted; when its callee is defined the walk still reads it
 # after its take, whose own annotated take is not counted again. An undefined callee with recorded locks that are
-# not all short is counted itself, as a library take is.
+# not all short is counted itself, as a library take is; a later call of an already-read defined helper counts when
+# its own edge takes a lock that is not short.
 def search(graph: Graph, walk: Walk, start: String, effect: Effect) -> List[List[String]]
   callers: Map[String, String] = {}
   callers = callers.put(start, start)
@@ -1122,7 +1123,25 @@ def search(graph: Graph, walk: Walk, start: String, effect: Effect) -> List[List
     end
 
     for callee in callees(graph, key)
-      next if callers.key?(callee) or cut?(graph, walk, callee, effect, not walk.follow_cold)
+      if callers.key?(callee)
+        # A later call of an already-read helper is judged by its own edge: when that edge takes a lock that is not
+        # short, the call counts here however short the route that first reached the helper was.
+        if (
+          effect == Effect.Blocks and
+          defined?(graph, callee) and
+          takes_locks?(graph, key, callee) and
+          not short_takes?(graph, walk, key, callee) and
+          not returns_at_once?(graph, walk, key, callee) and
+          not (suppressed.include?(key) and own_take?(graph, key, callee))
+        )
+          found = found.push(path_to(callers, start, key).push(callee))
+          return found if not walk.all
+        end
+
+        next
+      end
+
+      next if cut?(graph, walk, callee, effect, not walk.follow_cold)
 
       # The take a helper reached through a short edge makes itself was judged at that edge: not counted again here.
       next if effect == Effect.Blocks and suppressed.include?(key) and own_take?(graph, key, callee)
