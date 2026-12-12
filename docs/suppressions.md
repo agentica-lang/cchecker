@@ -99,7 +99,8 @@ of no tool, is a usage error (exit 2).
 
 When two suppressions hold for a finding, the reason of the nearer one is shown,
 and both count as used. `--json` lists the suppressed findings under
-`suppressed`, each with its `reason`, and the summary line counts them.
+`suppressed`, each with its `reason` and its `path`, `root` and `source`, and
+the summary line counts them.
 Suppressions apply before the baseline, so a suppressed finding never goes into
 it.
 

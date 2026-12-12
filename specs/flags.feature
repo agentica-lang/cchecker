@@ -154,6 +154,64 @@ Feature: Calls that do not block by their flags
       cchecker: the flags of x86_64-unknown-freebsd are not known
       """
 
+  Scenario: The targets whose flags are not known are in the JSON report
+    Given the C file "target.c" holds:
+      """
+      #include "cchecker.h"
+
+      int open(const char *path, int flags, ...);
+      CC_SHORT int tick(const char *path) { return open(path, 4); }
+      """
+    When I run cchecker with "--tools rules --json $DIR/target.c -- -I../include --target=x86_64-unknown-freebsd"
+    Then the exit code is 1
+    And the output includes:
+      """
+      "unknown_targets":["x86_64-unknown-freebsd"]
+      """
+
+  Scenario: A failed update of the baseline still reports the targets whose flags are not known
+    Given the C file "target.c" holds:
+      """
+      #include "cchecker.h"
+
+      int open(const char *path, int flags, ...);
+      CC_SHORT int tick(const char *path) { return open(path, 4); }
+      """
+    When I run cchecker with "--json --tools gcc,rules --gcc no-such-gcc -b $DIR/base.json --update-baseline $DIR/target.c -- -I../include --target=x86_64-unknown-freebsd"
+    Then the exit code is 2
+    And the output includes:
+      """
+      "unknown_targets":["x86_64-unknown-freebsd"]
+      """
+    And the errors include:
+      """
+      cchecker: the flags of x86_64-unknown-freebsd are not known
+      """
+
+  Scenario: With libc_nonblocking_flags off the JSON lists no unknown target
+    Given the C file "target.c" holds:
+      """
+      #include "cchecker.h"
+
+      int open(const char *path, int flags, ...);
+      CC_SHORT int tick(const char *path) { return open(path, 4); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [library]
+      libc_nonblocking_flags = false
+      """
+    When I run cchecker in its folder with "--tools rules --json target.c -- -I../../../include --target=x86_64-unknown-freebsd"
+    Then the exit code is 1
+    And the output includes:
+      """
+      "unknown_targets":[]
+      """
+    And the errors do not include:
+      """
+      are not known
+      """
+
   Scenario: CC_HOT still counts a call with a flag that makes it return at once: it is a system call
     Given the C file "hot.c" holds:
       """
