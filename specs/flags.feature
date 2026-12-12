@@ -154,6 +154,21 @@ Feature: Calls that do not block by their flags
       cchecker: the flags of x86_64-unknown-freebsd are not known
       """
 
+  Scenario: The targets whose flags are not known are in the JSON report
+    Given the C file "target.c" holds:
+      """
+      #include "cchecker.h"
+
+      int open(const char *path, int flags, ...);
+      CC_SHORT int tick(const char *path) { return open(path, 4); }
+      """
+    When I run cchecker with "--tools rules --json $DIR/target.c -- -I../include --target=x86_64-unknown-freebsd"
+    Then the exit code is 1
+    And the output includes:
+      """
+      "unknown_targets":["x86_64-unknown-freebsd"]
+      """
+
   Scenario: CC_HOT still counts a call with a flag that makes it return at once: it is a system call
     Given the C file "hot.c" holds:
       """

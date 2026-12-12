@@ -156,6 +156,7 @@ def run(options: Options) -> Result[Int]
             inferred_short_locks: inferred,
             unchecked_files: collected.unchecked,
             folded: gathered.folded,
+            unknown_targets: collected.unknown_targets,
           ),
         ),
       )
@@ -177,6 +178,7 @@ def run(options: Options) -> Result[Int]
             inferred_short_locks: inferred,
             unchecked_files: collected.unchecked,
             folded: gathered.folded,
+            unknown_targets: collected.unknown_targets,
           ),
         ),
       )

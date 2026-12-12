@@ -17,7 +17,8 @@ import {Suppressed} from "suppressions"
 ## are the tools that ran with another version than the one that made the baseline. `folded` counts the entries of
 ## the compile database that were not run because they repeat a file with the same flags (see `Commands.fold`).
 ## `inferred_short_locks` are the classes of the locks that the rules found short by their critical sections, or none
-## when that inference is off (then `--json` leaves the key out).
+## when that inference is off (then `--json` leaves the key out). `unknown_targets` are the targets whose flags the
+## rules do not know, of the units that call one with a constant flag.
 struct Report
   findings: List[Finding]
   baselined: Int
@@ -36,13 +37,20 @@ struct Report
   version_changes: List[VersionChange] = []
   folded: Int = 0
   inferred_short_locks: Optional[List[String]] = none
+  unknown_targets: List[String] = []
 end
 
 ## Returns the report for people: one line for each finding, a summary line, then one line for each stale entry of
 ## the baseline and, when they fail the run, how to drop them.
 def text(report: Report) -> String
   lines = report.findings.map do |f| "#{f.file}:#{f.line}:#{f.column} #{f.code} #{f.message}#{path_text(f)}" end
-  lines = lines.push(summary(report)).concat(report.stale.map(&stale_line))
+  lines = lines.push(summary(report))
+  by_code = by_code_line(report)
+  if by_code != ""
+    lines = lines.push(by_code)
+  end
+
+  lines = lines.concat(report.stale.map(&stale_line))
   if failed_stale?(report)
     gone = report.failing.reduce(0) do |total, entry| total + entry.count end
     how = "--update-baseline"
@@ -81,6 +89,7 @@ def json(report: Report) -> String
       unchecked_files: report.unchecked_files,
       version_changes: report.version_changes,
       folded: report.folded,
+      unknown_targets: report.unknown_targets,
     ),
   )
 
@@ -167,6 +176,7 @@ struct Encoded
   unchecked_files: List[UncheckedFile]
   version_changes: List[VersionChange]
   folded: Int
+  unknown_targets: List[String]
 end
 
 # A stale entry of the baseline: its file, code and message, and how many of it were not found when more than one.
@@ -179,13 +189,39 @@ def stale_line(entry: Entry) -> String
   "cchecker: fixed since the baseline: #{entry.file} #{entry.code} #{entry.message}#{times}"
 end
 
-# The call path of a finding of the rules, and the place of an inferred root, which the message leaves out.
+# The call path of a finding of the rules, the place of an inferred root and the `[library]` flag that made it,
+# each when the finding has one, which the message leaves out.
 def path_text(f: Finding) -> String
-  return "" if f.path.empty?
+  text = ""
+  if not f.path.empty?
+    text = ": #{f.path.join(" -> ")}"
+  end
 
-  return ": #{f.path.join(" -> ")} (root: #{f.root})" if f.root != ""
+  if f.root != ""
+    text = text + part_text(text, "(root: #{f.root})")
+  end
 
-  ": #{f.path.join(" -> ")}"
+  if f.source != ""
+    text = text + part_text(text, "(source: #{f.source})")
+  end
+
+  text
+end
+
+# One part of the text after a finding: after a `: ` when it is the first part, after a space otherwise.
+def part_text(text: String, part: String) -> String
+  return ": #{part}" if text == ""
+
+  " #{part}"
+end
+
+# The findings of the report counted by code, sorted by code, or "" when there are none.
+def by_code_line(report: Report) -> String
+  return "" if report.findings.empty?
+
+  groups = report.findings.group_by do |f| f.code end
+  parts = groups.keys.sort.map do |code| "#{code} #{groups.get(code, []).size}" end
+  "cchecker: by code: #{parts.join(", ")}"
 end
 
 def plural_it(n: Int) -> String

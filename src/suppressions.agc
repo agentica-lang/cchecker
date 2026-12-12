@@ -26,7 +26,7 @@ struct Ignore
   alone: Bool = false
 end
 
-## A finding that a suppression took out, with its reason.
+## A finding that a suppression took out, with its reason. `path`, `root` and `source` are the ones of the finding.
 struct Suppressed
   code: String
   tool: String
@@ -35,6 +35,9 @@ struct Suppressed
   column: Int
   message: String
   reason: String
+  path: List[String] = []
+  root: String = ""
+  source: String = ""
 end
 
 ## The findings after the suppressions: those that stay, the unused suppressions among them, and those taken out.
@@ -107,6 +110,9 @@ def apply(findings: List[Finding], ignores: List[Ignore], ran: Set[String]) -> A
             column: f.column,
             message: f.message,
             reason: ignores[i].reason,
+            path: f.path,
+            root: f.root,
+            source: f.source,
           ),
         )
       none -> kept = kept.push(f)

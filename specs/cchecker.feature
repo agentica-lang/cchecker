@@ -6,6 +6,15 @@ Feature: Running the analyzers on C files
     When I run cchecker with "fixtures/clean.c"
     Then the exit code is 0
 
+  Scenario: The text summary counts the findings by code, sorted by code
+    When I run cchecker with "--tools gcc,clang-tidy fixtures/leak.c"
+    Then the exit code is 1
+    And the output includes:
+      """
+      cchecker: 2 new findings in 1 file
+      cchecker: by code: CC-GCC-ANALYZER-MALLOC-LEAK 1, CC-TIDY-CLANG-ANALYZER-UNIX-MALLOC 1
+      """
+
   Scenario Outline: A tool finds a bug and its finding has a stable code
     When I run cchecker with "--tools <tool> fixtures/<file>"
     Then the exit code is 1

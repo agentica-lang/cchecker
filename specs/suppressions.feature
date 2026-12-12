@@ -30,7 +30,7 @@ Feature: Suppressions
       """
     And the output includes:
       """
-      "reason":"the caller frees it"}]
+      "reason":"the caller frees it","path":[],"root":"","source":""}]
       """
 
   Scenario: A comment on the line above the finding suppresses it, and two lines above it does not
@@ -114,7 +114,7 @@ Feature: Suppressions
       """
     And the output includes:
       """
-      "reason":"two"}]
+      "reason":"two","path":[],"root":"","source":""}]
       """
     Given the C file "leaks.c" holds:
       """
@@ -246,6 +246,21 @@ Feature: Suppressions
     And the output includes:
       """
       "reason":"only at startup"
+      """
+
+  Scenario: A suppressed finding of the rules keeps its path, root and source in the JSON
+    Given the C file "tick.c" holds:
+      """
+      #include "cchecker.h"
+
+      unsigned int sleep(unsigned int seconds);
+      CC_IGNORE("CC-EFFECT-SHORT-BLOCKS", "only at startup") CC_SHORT int tick(void) { return (int)sleep(1); }
+      """
+    When I run cchecker in its folder with "--tools rules --json tick.c -- -I../../../include"
+    Then the exit code is 0
+    And the output includes:
+      """
+      "reason":"only at startup","path":["tick","sleep"],"root":"","source":"libc_blocking"}]
       """
 
   Scenario: A CC_IGNORE that matched nothing in a run of some files is not unused: the run saw part of the graph
