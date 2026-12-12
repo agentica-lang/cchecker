@@ -134,6 +134,54 @@ Feature: Pairs of calls restored on every path
       "line":6,
       """
 
+  Scenario: A pair over-restored past the floor and set again to balance owes nothing at the exit
+    The count floors at minus two, losing a restore; losing one at the floor clears the clamped mark, so the
+    path that balances again ends at zero unclamped, while the short twin still owes a restore.
+
+    Given the C file "guard.c" holds:
+      """
+      #include "cchecker.h"
+
+      void mask_signals(void); void restore_signals(void);
+
+      CC_PAIR(mask_signals, restore_signals) int overrestored(int n) { mask_signals(); mask_signals(); mask_signals(); restore_signals(); restore_signals(); restore_signals(); restore_signals(); restore_signals(); mask_signals(); mask_signals(); return n; }
+      CC_PAIR(mask_signals, restore_signals) int short_pair(int n) { mask_signals(); mask_signals(); mask_signals(); restore_signals(); restore_signals(); return n; }
+      """
+    When I run cchecker with "--tools rules --json $DIR/guard.c -- -I../include"
+    Then the exit code is 1
+    And the output includes:
+      """
+      {"code":"CC-PATH-PAIR-NOT-RESTORED","tool":"rules","file":"$DIR/guard.c","line":6,"column":44,
+      """
+    And the output does not include:
+      """
+      "line":5,
+      """
+
+  Scenario: A pair set four times is restored by four restores, and by three only past the clamp
+    Takes past the third are forgotten: four sets count as three, so three restores pay the clamped set and a
+    fourth restore counts past zero. Both functions pass by design.
+
+    Given the C file "guard.c" holds:
+      """
+      #include "cchecker.h"
+
+      void mask_signals(void); void restore_signals(void);
+
+      CC_PAIR(mask_signals, restore_signals) int four_four(int n) { mask_signals(); mask_signals(); mask_signals(); mask_signals(); restore_signals(); restore_signals(); restore_signals(); restore_signals(); return n; }
+      CC_PAIR(mask_signals, restore_signals) int four_three(int n) { mask_signals(); mask_signals(); mask_signals(); mask_signals(); restore_signals(); restore_signals(); restore_signals(); return n; }
+      """
+    When I run cchecker with "--tools rules --json $DIR/guard.c -- -I../include"
+    Then the exit code is 0
+    And the output does not include:
+      """
+      "code":"CC-PATH-PAIR-NOT-RESTORED"
+      """
+    And the output does not include:
+      """
+      "code":"CC-PATH-PAIR-NOT-SET"
+      """
+
   Scenario: The path of a restore with no set goes from the set to the second restore
     Given the C file "guard.c" holds:
       """

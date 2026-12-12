@@ -666,6 +666,45 @@ Feature: Locks on every path
       "line":10,
       """
 
+  Scenario: A lock over-released past the floor and taken again to balance owes nothing at the exit
+    The count floors at minus two, losing a release; losing one at the floor clears the clamped mark, so the
+    path that balances again ends at zero unclamped, while the short twin still owes a release.
+
+    Given the C file "floor.c" holds:
+      """
+      #include <pthread.h>
+      struct queue { pthread_mutex_t mu; int n; };
+      void overreleased(struct queue *q) {
+        pthread_mutex_lock(&q->mu);
+        pthread_mutex_lock(&q->mu);
+        pthread_mutex_lock(&q->mu);
+        pthread_mutex_unlock(&q->mu);
+        pthread_mutex_unlock(&q->mu);
+        pthread_mutex_unlock(&q->mu);
+        pthread_mutex_unlock(&q->mu);
+        pthread_mutex_unlock(&q->mu);
+        pthread_mutex_lock(&q->mu);
+        pthread_mutex_lock(&q->mu);
+      }
+      void short_lock(struct queue *q) {
+        pthread_mutex_lock(&q->mu);
+        pthread_mutex_lock(&q->mu);
+        pthread_mutex_lock(&q->mu);
+        pthread_mutex_unlock(&q->mu);
+        pthread_mutex_unlock(&q->mu);
+      }
+      """
+    When I run cchecker with "--tools rules --json $DIR/floor.c"
+    Then the exit code is 1
+    And the output includes:
+      """
+      {"code":"CC-PATH-LOCK-NOT-RELEASED","tool":"rules","file":"$DIR/floor.c","line":15,"column":6,
+      """
+    And the output does not include:
+      """
+      "line":3,
+      """
+
   Scenario: Conditions that are not read again leave the state, so 20 independent ones stay in few states
     The conditions of a function that it tests twice are kept in the state of a path. One that no later test reads is
     dropped, so the two histories of a flag (taken and released, or neither) are one state after its last test, not

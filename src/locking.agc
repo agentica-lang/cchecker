@@ -341,7 +341,7 @@ struct State
   facts: Map[String, Bool]
   # The locks taken more than MAX_COUNT times on the path: their count is a floor, so a restore at zero is no
   # finding, a lock at zero still owes a release (with_exit), and a pair restore at zero counts past it, paying
-  # the clamped take. The mark never clears on a path.
+  # the clamped take. A release lost at the floor count -MAX_COUNT clears the mark.
   clamped: Set[String]
 end
 
@@ -799,8 +799,14 @@ def after_call(item: Item, site: Site) -> Item
     end
 
     # A pair restore at zero does nothing, unless the pair is clamped: then it counts past zero, paying the
-    # clamped set instead of leaving the path owing one at the exit.
+    # clamped set instead of leaving the path owing one at the exit. A release at the floor count is lost by
+    # counted; losing one there clears the clamped mark, so a path balanced again after over-releasing too
+    # much owes nothing at the exit.
     if lock.pair == "" or held.get(lock.key, 0) > 0 or clamped.include?(lock.key)
+      if held.get(lock.key, 0) == -MAX_COUNT
+        clamped = clamped.delete(lock.key)
+      end
+
       held = counted(held, lock.key, -1)
     end
 

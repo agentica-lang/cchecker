@@ -574,7 +574,8 @@ def q_knowing(states: List[Int], value: Int) -> List[Int]
   merged([], allowed.map do |state| state_of(count_of(state), r_of(state), busy_of(state), value, k_of(state)) end)
 end
 
-# Each state after a take (or a release), its count held within CLAMP; a take at CLAMP clamps the lock.
+# Each state after a take (or a release), its count held within CLAMP; a take at CLAMP clamps the lock, and a
+# release at -CLAMP (lost at the floor) clears the mark.
 def moved(states: List[Int], take: Bool) -> List[Int]
   by = -1
   if take
@@ -588,6 +589,10 @@ def moved(states: List[Int], take: Bool) -> List[Int]
       count = plain_of(state)
       if take and count >= CLAMP
         clamped = true
+      end
+
+      if not take and count == -CLAMP
+        clamped = false
       end
 
       count = [[count + by, CLAMP].min.unwrap_or(0), -CLAMP].max.unwrap_or(0)
