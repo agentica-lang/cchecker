@@ -212,7 +212,9 @@ takes or releases its lock, so naming one is an error. The function has one such
 lock whatever its declarations call the parameter, and it keeps the one a
 `CC_ACQUIRES` already gives it. `N` has to be a named parameter of a declaration
 (not past the end or in the `...`), and a function is in only one of the three
-lists. A wrapper that no declaration matches, or whose `N` no declaration
+lists. Naming a function the C marks `CC_TRIES` in `acquires`, `CC_ACQUIRES` in
+`tries`, or `CC_ACQUIRES_IF` in either of those lists is also an error (exit 2).
+A wrapper that no declaration matches, or whose `N` no declaration
 reaches, is an error (exit 2) (`my_lock(0) (assume.acquires)`).
 
 The path tells static functions of one name apart (`grab@a.c(0)`, by the file of

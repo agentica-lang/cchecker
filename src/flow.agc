@@ -3614,9 +3614,19 @@ def compared_with(node: JSON.Value, zero: Bool) -> Optional[Compared]
 
   for pair in [[parts[0], parts[1]], [parts[1], parts[0]]]
     number = see_through(pair[1])
-    nonzero = Ast.kind(number) == "IntegerLiteral" and Ast.text(number, "value") != "0"
-    if (zero and zero?(pair[1])) or (not zero and nonzero)
-      return some(Compared(operand: pair[0], equal: opcode == "==", number: Ast.text(number, "value")))
+    value = ""
+    flag = bool_of(number)
+    if flag.some?
+      value = "0"
+      if flag.unwrap!
+        value = "1"
+      end
+    elsif Ast.kind(number) == "IntegerLiteral"
+      value = Ast.text(number, "value")
+    end
+
+    if value != "" and ((zero and value == "0") or (not zero and value != "0"))
+      return some(Compared(operand: pair[0], equal: opcode == "==", number: value))
     end
   end
 
@@ -3843,6 +3853,10 @@ def written_text(b: Builder, node: JSON.Value, aliases: Bool, keys: Map[String, 
       return "" if left == "" or right == "" or not BINARY_TEXT.include?(Ast.text(bare, "opcode"))
 
       "#{left} #{Ast.text(bare, "opcode")} #{right}"
+    "CXXBoolLiteralExpr" ->
+      return "1" if bool_of(bare).unwrap!
+
+      "0"
     "IntegerLiteral" -> Ast.text(bare, "value")
     "CharacterLiteral" -> "#{Ast.number(bare, "value")}"
     _ -> ""

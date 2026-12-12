@@ -268,6 +268,28 @@ Feature: The settings of a project
     Given the file "cchecker.toml" holds:
       """
       [assume]
+      acquires = ["lock_if(0)"]
+      """
+    When I run cchecker in its folder with "--tools rules --json a.c -- -I../../../include"
+    Then the exit code is 2
+    And the errors include:
+      """
+      lock_if: assume.acquires names a function marked CC_ACQUIRES_IF
+      """
+    Given the file "cchecker.toml" holds:
+      """
+      [assume]
+      tries = ["take(0)"]
+      """
+    When I run cchecker in its folder with "--tools rules --json a.c -- -I../../../include"
+    Then the exit code is 2
+    And the errors include:
+      """
+      take: assume.tries names a function marked CC_ACQUIRES
+      """
+    Given the file "cchecker.toml" holds:
+      """
+      [assume]
       acquires = ["take(0)"]
       """
     When I run cchecker in its folder with "--tools rules --json a.c -- -I../../../include"

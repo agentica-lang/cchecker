@@ -927,8 +927,8 @@ end
 # twice. A bare name is every function of that name; `name@path` tells static functions apart, by the file of their
 # key, and a function with external linkage is one in the whole project, so its path is only checked against the
 # declarations of the project (`Effects.missing_assumed`). A declaration with fewer named parameters than the place
-# gets none. A wrapper that names a function the C marks CC_TRIES (`acquires`) or CC_ACQUIRES_IF (`tries`) is an
-# error instead of a silent drop, once for each function.
+# gets none. A wrapper that names a function the C marks CC_TRIES (`acquires`), CC_ACQUIRES (`tries`) or
+# CC_ACQUIRES_IF (either) is an error instead of a silent drop, once for each function.
 def with_assumed_locks(
   callees: Map[String, Flow.Callee],
   tables: Tables,
@@ -975,10 +975,14 @@ def with_assumed_lock(
     if wrapper.index < names.size and static_file_matches?(key, wrapper.tail)
       if takes and not tries and known.locks.any? do |l| l.tries end
         conflict = "#{wrapper.name}: assume.acquires names a function marked CC_TRIES"
+      elsif takes and not tries and known.locks.any? do |l| l.takes and l.flag != "" end
+        conflict = "#{wrapper.name}: assume.acquires names a function marked CC_ACQUIRES_IF"
       end
 
       if tries and known.locks.any? do |l| l.takes and l.flag != "" end
         conflict = "#{wrapper.name}: assume.tries names a function marked CC_ACQUIRES_IF"
+      elsif tries and known.locks.any? do |l| l.takes and l.flag == "" and not l.tries end
+        conflict = "#{wrapper.name}: assume.tries names a function marked CC_ACQUIRES"
       end
     end
 

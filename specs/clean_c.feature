@@ -251,6 +251,11 @@ Feature: C that must stay clean
       | nested flagged helper that waits on the lock passed down | pthread_cond_t cv; struct qq { pthread_mutex_t mu; }; CC_RELEASES_IF(m, held) void wait_if(pthread_mutex_t *m, bool held) { pthread_cond_wait(&cv, m); if (held) pthread_mutex_unlock(m); } CC_RELEASES_IF(q->mu, held) void wait_q(struct qq *q, bool held) { wait_if(&q->mu, held); } CC_NO_SYSCALL_UNDER(b->mu) void f(struct qq *b) { pthread_mutex_lock(&b->mu); wait_q(b, false); pthread_mutex_unlock(&b->mu); } |
 
 
+    @pending @issue-174
+    Examples:
+      | case                               | code                                                                                                                                                                                                                  |
+      | flagged helper that copies its flag to a local | struct qq { CC_NO_SYSCALL_UNDER() pthread_mutex_t mu; int fd; }; long write(int, const void *, unsigned long); CC_RELEASES_IF(q->mu, held) void unlock_if(struct qq *q, bool held) { bool h = held; if (h) { write(q->fd, "x", 1); pthread_mutex_unlock(&q->mu); } } void f(struct qq *a, struct qq *b) { pthread_mutex_lock(&a->mu); unlock_if(b, false); pthread_mutex_unlock(&a->mu); } |
+
   Scenario Outline: The same idiom with one change gives a finding (<case>: <change>)
     Given the C file "clean.c" holds:
       """
@@ -501,7 +506,7 @@ Feature: C that must stay clean
       #include <pthread.h>
       #include <stdbool.h>
       #include "cchecker.h"
-      struct qq { pthread_mutex_t mu; };
+      struct qq { CC_NO_SYSCALL_UNDER() pthread_mutex_t mu; int fd; }; long write(int, const void *, unsigned long);
       CC_RELEASES_IF(q->mu, held) void unlock_if(struct qq *q, bool held);
       <code>
       """
@@ -516,6 +521,9 @@ Feature: C that must stay clean
       | false condition skips the unlock | void f(struct qq *q) { if (false) pthread_mutex_unlock(&q->mu); }                                   |
       | bool flag set true releases      | void f(struct qq *q) { bool held = true; pthread_mutex_lock(&q->mu); if (held) pthread_mutex_unlock(&q->mu); } |
       | bool flag set false skips        | void f(struct qq *q) { bool held = false; if (!held) { } else pthread_mutex_unlock(&q->mu); }       |
+      | flagged helper tests flag against true | CC_RELEASES_IF(q->mu, held) void unlock_b(struct qq *q, bool held) { if (held == true) { write(q->fd, "x", 1); pthread_mutex_unlock(&q->mu); } } void f(struct qq *a, struct qq *b) { pthread_mutex_lock(&a->mu); unlock_b(b, false); pthread_mutex_unlock(&a->mu); } |
+      | flagged helper tests flag against false | CC_RELEASES_IF(q->mu, held) void unlock_b(struct qq *q, bool held) { if (held == false) { } else { write(q->fd, "x", 1); pthread_mutex_unlock(&q->mu); } } void f(struct qq *a, struct qq *b) { pthread_mutex_lock(&a->mu); unlock_b(b, false); pthread_mutex_unlock(&a->mu); } |
+      | bool flag compared with false releases | void f(struct qq *q) { bool held = false; pthread_mutex_lock(&q->mu); if (held == false) pthread_mutex_unlock(&q->mu); } |
 
   Scenario Outline: The same C23 bool idiom with one change gives a finding (<case>: <change>)
     Given the C file "clean.c" holds:
@@ -523,7 +531,7 @@ Feature: C that must stay clean
       #include <pthread.h>
       #include <stdbool.h>
       #include "cchecker.h"
-      struct qq { pthread_mutex_t mu; };
+      struct qq { CC_NO_SYSCALL_UNDER() pthread_mutex_t mu; int fd; }; long write(int, const void *, unsigned long);
       CC_RELEASES_IF(q->mu, held) void unlock_if(struct qq *q, bool held);
       <code>
       """
@@ -540,3 +548,5 @@ Feature: C that must stay clean
       | true flag releases the lock | the flag is false          | CC-PATH-LOCK-NOT-RELEASED | void f(struct qq *q) { pthread_mutex_lock(&q->mu); unlock_if(q, false); }                                      |
       | true condition releases the lock | the condition is false | CC-PATH-LOCK-NOT-RELEASED | void f(struct qq *q) { pthread_mutex_lock(&q->mu); if (false) pthread_mutex_unlock(&q->mu); }                 |
       | bool flag set true releases | the flag is set false      | CC-PATH-LOCK-NOT-RELEASED | void f(struct qq *q) { bool held = false; pthread_mutex_lock(&q->mu); if (held) pthread_mutex_unlock(&q->mu); } |
+      | flagged helper tests flag against true | the write before the test | CC-PATH-SYSCALL-UNDER-LOCK | CC_RELEASES_IF(q->mu, held) void unlock_b(struct qq *q, bool held) { write(q->fd, "x", 1); if (held == true) pthread_mutex_unlock(&q->mu); } void f(struct qq *a, struct qq *b) { pthread_mutex_lock(&a->mu); unlock_b(b, false); pthread_mutex_unlock(&a->mu); } |
+      | bool flag compared with false releases | compared with true | CC-PATH-LOCK-NOT-RELEASED | void f(struct qq *q) { bool held = false; pthread_mutex_lock(&q->mu); if (held == true) pthread_mutex_unlock(&q->mu); } |
