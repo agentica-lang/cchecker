@@ -19,15 +19,16 @@ MANIFEST = "agentica.toml"
 ## What `origin` says when no file was read.
 DEFAULTS = "defaults"
 
-## A `caller>callee` pair of `[assume] stop_calls`: the call of `callee` in `caller`, each a function name or `name@path`.
+## A `caller>callee` pair of `[assume] stop_calls`: the call of `callee` in `caller`, each a function name or
+## `name@path`.
 struct Edge
   caller: String
   callee: String
 end
 
-## A lock wrapper of `[assume] acquires`, `releases`, `tries` and `short_locks`: `name(N)` or `name@path(N)`, with `N` the place
-## of the parameter (from 0) that holds the lock. `tail` is the end of the path of the file of `name@path`, "" for a
-## bare name.
+## A lock wrapper of `[assume] acquires`, `releases`, `tries` and `short_locks`: `name(N)` or `name@path(N)`,
+## with `N` the place of the parameter (from 0) that holds the lock. `tail` is the end of the path of the file of
+## `name@path`, "" for a bare name.
 struct Wrapper
   name: String
   tail: String
@@ -47,9 +48,10 @@ end
 ## is `[assume] stop_calls`, the `caller>callee` pairs whose call no walk follows. `fold_ignoring` is `[database]
 ## fold_ignoring`, the defines that do not tell two entries of one file apart, `acquires` and `releases` are `[assume]
 ## acquires` and `releases`, the lock wrappers that take and release the lock of a parameter (as CC_ACQUIRES and
-## CC_RELEASES), `tries` is `[assume] tries`, those that take it where they return 0 (as CC_TRIES), `nonblocking` is `[assume] nonblocking`, the functions whose descriptors are non-blocking: their
-## calls of `Known.FD_CALLS` return at once, and `owned_locks` is `[assume] owned_locks`, the pointer fields and globals
-## that point to a mutex of their own, which no other field or global points to.
+## CC_RELEASES), `tries` is `[assume] tries`, those that take it where they return 0 (as CC_TRIES),
+## `nonblocking` is `[assume] nonblocking`, the functions whose descriptors are non-blocking: their
+## calls of `Known.FD_CALLS` return at once, and `owned_locks` is `[assume] owned_locks`, the pointer fields and
+## globals that point to a mutex of their own, which no other field or global points to.
 struct Config
   origin: String
   off: Set[String]

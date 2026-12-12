@@ -747,6 +747,36 @@ Feature: What runs while a lock is held
       | a lock of a lower level  | CC_LOCK_LEVEL(2)  | void nest(struct queue *a, struct slot *b) { bool l; pthread_mutex_lock(&a->mu); lock_if(b, &l); b->n++; unlock_if(b, l); pthread_mutex_unlock(&a->mu); } | 1    | includes once    | "code":"CC-PATH-LOCK-ORDER"               |
       | no lock held             | CC_LOCK_LEVEL(2)  | void nest(struct queue *a, struct slot *b) { bool l; lock_if(b, &l); b->n++; unlock_if(b, l); a->n++; }                              | 0    | does not include | "code":"CC-PATH-                    |
 
+  Scenario Outline: A helper that takes a lock of the held lock's own struct by a flag is one finding of a rule under a lock (<case>)
+    Given the C file "nest.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include <stdbool.h>
+      #include "cchecker.h"
+
+      struct queue { CC_NO_SYSCALL_UNDER() <mark> pthread_mutex_t mu; int n; };
+      CC_ACQUIRES_IF(q->mu, *locked) void lock_if(struct queue *q, bool *locked) { pthread_mutex_lock(&q->mu); *locked = true; }
+      CC_RELEASES_IF(q->mu, locked) void unlock_if(struct queue *q, bool locked) { if (locked) pthread_mutex_unlock(&q->mu); }
+
+      <code>
+      """
+    When I run cchecker with "--tools rules --json $DIR/nest.c -- -I../include -std=c23"
+    Then the exit code is <exit>
+    And the output <found>:
+      """
+      <finding>
+      """
+    And the output does not include:
+      """
+      calls unlock_if
+      """
+
+    Examples:
+      | case                     | mark             | code                                                                                                                                | exit | found            | finding                             |
+      | a system call            |                  | void nest(struct queue *a, struct queue *b) { bool l; pthread_mutex_lock(&a->mu); lock_if(b, &l); b->n++; unlock_if(b, l); pthread_mutex_unlock(&a->mu); } | 1    | includes once    | "code":"CC-PATH-SYSCALL-UNDER-LOCK" |
+      | a lock of the same level | CC_LOCK_LEVEL(2) | void nest(struct queue *a, struct queue *b) { bool l; pthread_mutex_lock(&a->mu); lock_if(b, &l); b->n++; unlock_if(b, l); pthread_mutex_unlock(&a->mu); } | 1    | includes once    | "code":"CC-PATH-LOCK-ORDER"               |
+      | no lock held             | CC_LOCK_LEVEL(2) | void nest(struct queue *a, struct queue *b) { bool l; lock_if(b, &l); b->n++; unlock_if(b, l); a->n++; }                              | 0    | does not include | "code":"CC-PATH-                    |
+
   Scenario Outline: A call of a flagged helper on the side where it does nothing to its lock still follows the rest of its body (<case>)
     Given the C file "rest.c" holds:
       """

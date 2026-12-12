@@ -149,7 +149,8 @@ def read_with(decls: JSON.Value, acquires: List[String], releases: List[String],
   )
 
   tables = tables_of(nodes)
-  ctx = context_of(tables, nodes, wrappers)
+  built = context_of(tables, nodes, wrappers)
+  ctx = built.ctx
   marks = collector_marks(tables, nodes)
   functions: List[Function] = []
   bodies: List[Flow.Body] = []
@@ -195,7 +196,7 @@ def read_with(decls: JSON.Value, acquires: List[String], releases: List[String],
       bodies: bodies,
       lock_marks: marked.marks,
       too_large: too_large,
-      mark_errors: marked.errors,
+      mark_errors: marked.errors.concat(built.errors),
       callbacks: found.callbacks,
       collected: collected,
     ),
@@ -275,6 +276,19 @@ struct Wrappers
   tries: List[Config.Wrapper] = []
 end
 
+# The callees with the assumed locks of `[assume]` added, and the errors of the wrappers that name a function the C
+# already marks another way (`with_assumed_lock`).
+struct AssumedLocks
+  callees: Map[String, Flow.Callee]
+  errors: List[MarkError]
+end
+
+# The context of a unit and the errors of its `[assume]` wrappers.
+struct BuiltContext
+  ctx: Flow.Context
+  errors: List[MarkError]
+end
+
 # A struct or union: its name (a typedef name for an anonymous one), the ids and names of its fields, their types
 # as written and without their typedefs ("" for a type with none), and whether it is a union.
 struct Record
@@ -351,7 +365,7 @@ end
 # What the functions of the unit say about locks, from all their declarations: the locks of CC_ACQUIRES and
 # CC_RELEASES, with the names of the parameters of the declaration that carries them, and whether they never return
 # (`_Noreturn`, `__attribute__((noreturn))`, CC_NORETURN).
-def context_of(tables: Tables, nodes: List[JSON.Value], wrappers: Wrappers) -> Flow.Context
+def context_of(tables: Tables, nodes: List[JSON.Value], wrappers: Wrappers) -> BuiltContext
   callees: Map[String, Flow.Callee] = {}
   variables = nodes.select do |node| Ast.kind(node) == "VarDecl" end
   globals: Map[String, String] = {}
@@ -389,7 +403,8 @@ def context_of(tables: Tables, nodes: List[JSON.Value], wrappers: Wrappers) -> F
     end
   end
 
-  callees = with_assumed_locks(callees, tables, globals, declarations, wrappers)
+  assumed = with_assumed_locks(callees, tables, globals, declarations, wrappers)
+  callees = assumed.callees
 
   # CC_PAIR(set, restore) on `set` itself holds in every function that calls it.
   for node in declarations
@@ -406,12 +421,15 @@ def context_of(tables: Tables, nodes: List[JSON.Value], wrappers: Wrappers) -> F
     fields = fields.put(id, tables.field_slots[id].replace("field:", ""))
   end
 
-  Flow.Context(
-    callees: callees,
-    statics: tables.static_functions,
-    fields: fields,
-    globals: global_ids,
-    owning: owning_of(tables, nodes),
+  BuiltContext(
+    ctx: Flow.Context(
+      callees: callees,
+      statics: tables.static_functions,
+      fields: fields,
+      globals: global_ids,
+      owning: owning_of(tables, nodes),
+    ),
+    errors: assumed.errors,
   )
 end
 
@@ -909,25 +927,26 @@ end
 # twice. A bare name is every function of that name; `name@path` tells static functions apart, by the file of their
 # key, and a function with external linkage is one in the whole project, so its path is only checked against the
 # declarations of the project (`Effects.missing_assumed`). A declaration with fewer named parameters than the place
-# gets none.
+# gets none. A wrapper that names a function the C marks CC_TRIES (`acquires`), CC_ACQUIRES (`tries`) or
+# CC_ACQUIRES_IF (either) is an error instead of a silent drop, once for each function.
 def with_assumed_locks(
   callees: Map[String, Flow.Callee],
   tables: Tables,
   globals: Map[String, String],
   declarations: List[JSON.Value],
   wrappers: Wrappers,
-) -> Map[String, Flow.Callee]
-  found = callees
+) -> AssumedLocks
+  found = AssumedLocks(callees: callees, errors: [])
   for wrapper in wrappers.acquires
-    found = with_assumed_lock(found, tables, globals, declarations, wrapper, true)
+    found = with_assumed_lock(found.callees, tables, globals, declarations, wrapper, true, false, found.errors)
   end
 
   for wrapper in wrappers.releases
-    found = with_assumed_lock(found, tables, globals, declarations, wrapper, false)
+    found = with_assumed_lock(found.callees, tables, globals, declarations, wrapper, false, false, found.errors)
   end
 
   for wrapper in wrappers.tries
-    found = with_assumed_lock(found, tables, globals, declarations, wrapper, true, true)
+    found = with_assumed_lock(found.callees, tables, globals, declarations, wrapper, true, true, found.errors)
   end
 
   found
@@ -940,15 +959,38 @@ def with_assumed_lock(
   declarations: List[JSON.Value],
   wrapper: Config.Wrapper,
   takes: Bool,
-  tries: Bool = false,
-) -> Map[String, Flow.Callee]
+  tries: Bool,
+  errors: List[MarkError],
+) -> AssumedLocks
   found = callees
+  grown = errors
+  reported: Set[String] = Set.new([])
   for node in declarations
     next if Ast.text(node, "name") != wrapper.name
 
     key = function_key(tables, wrapper.name)
     names = Flow.params_named(node)
     known = found.get(key).unwrap_or(Flow.Callee(locks: [], stops: false))
+    conflict = ""
+    if wrapper.index < names.size and static_file_matches?(key, wrapper.tail)
+      if takes and not tries and known.locks.any? do |l| l.tries end
+        conflict = "#{wrapper.name}: assume.acquires names a function marked CC_TRIES"
+      elsif takes and not tries and known.locks.any? do |l| l.takes and l.flag != "" end
+        conflict = "#{wrapper.name}: assume.acquires names a function marked CC_ACQUIRES_IF"
+      end
+
+      if tries and known.locks.any? do |l| l.takes and l.flag != "" end
+        conflict = "#{wrapper.name}: assume.tries names a function marked CC_ACQUIRES_IF"
+      elsif tries and known.locks.any? do |l| l.takes and l.flag == "" and not l.tries end
+        conflict = "#{wrapper.name}: assume.tries names a function marked CC_ACQUIRES"
+      end
+    end
+
+    if conflict != "" and not reported.include?(key)
+      grown = grown.push(MarkError(file: Ast.place_of(node).file, message: conflict))
+      reported = reported.add(key)
+    end
+
     if (
       wrapper.index >= names.size or
       not static_file_matches?(key, wrapper.tail) or
@@ -963,7 +1005,7 @@ def with_assumed_lock(
     found = found.put(key, Flow.Callee(locks: known.locks.push(lock), stops: known.stops))
   end
 
-  found
+  AssumedLocks(callees: found, errors: grown)
 end
 
 # Whether the key of a function is not that of a static one (`name`), or the file of the static function ends with the
