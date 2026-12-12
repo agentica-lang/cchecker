@@ -33,14 +33,16 @@ NONBLOCKING = "nonblocking"
 ## by its caller and place (`caller LINE:COL`). `locks` are the classes of the locks that a function takes with each
 ## call of a lock function, by caller and callee (`caller>callee`), "" for a lock the rules cannot tell, and `quiet`
 ## whether each call of a function of `Known.FLAG_ARGUMENTS` has the flag that makes it return at once, by the same
-## key. `unknown_targets` are the targets whose flags the rules do not know, of the units that call one with a
-## constant flag.
+## key. `own_takes` says, by the same key, that every recorded call of that edge is where its caller itself takes a
+## lock its plain CC_ACQUIRES names. `unknown_targets` are the targets whose flags the rules do not know, of the
+## units that call one with a constant flag.
 struct Graph
   functions: Map[String, Function]
   edges: Map[String, List[Target]]
   slots: Map[String, List[String]]
   pointers: Map[String, List[String]] = {}
   locks: Map[String, List[String]] = {}
+  own_takes: Map[String, Bool] = {}
   quiet: Map[String, List[Bool]] = {}
   unknown_targets: List[String] = []
   declared: Map[String, List[String]] = {}
@@ -324,6 +326,7 @@ def graph_of(units: List[Unit]) -> Graph
   edges: Map[String, List[Target]] = {}
   pointers: Map[String, List[String]] = {}
   locks: Map[String, List[String]] = {}
+  own_takes: Map[String, Bool] = {}
   quiet: Map[String, List[Bool]] = {}
   unknown: List[String] = []
   declared: Map[String, List[String]] = {}
@@ -344,9 +347,10 @@ def graph_of(units: List[Unit]) -> Graph
       end
 
       case call.target
-        Target.Direct(to) if call.lock != "" or Known.TAKES.include?(name_of_key(functions, to)) ->
+        Target.Direct(to) if not call.locks.empty? or Known.TAKES.include?(name_of_key(functions, to)) ->
           at = "#{call.caller}>#{to}"
-          locks = locks.put(at, locks.get(at).unwrap_or([]).push(call.lock))
+          locks = locks.put(at, locks.get(at).unwrap_or([]).concat(call.locks))
+          own_takes = own_takes.put(at, own_takes.get(at).unwrap_or(true) and call.own_take)
         Target.Direct(to) if Known.FLAG_ARGUMENTS.key?(name_of_key(functions, to)) ->
           at = "#{call.caller}>#{to}"
           callee = name_of_key(functions, to)
@@ -375,6 +379,7 @@ def graph_of(units: List[Unit]) -> Graph
     slots: slots_of(stores),
     pointers: pointers,
     locks: locks,
+    own_takes: own_takes,
     quiet: quiet,
     unknown_targets: unknown,
     declared: declared,
@@ -564,10 +569,12 @@ def blocks?(graph: Graph, walk: Walk, section: Section, blocking: Set[String]) -
   # the short rule reaches nothing through it.
   return section.pointer if targets.empty?
 
+  # A defined helper that takes a short lock is not skipped whole: `blocking` comes from `search`, which reads what
+  # its body does after the take.
   targets.any? do |key|
     skipped = (
       cut?(graph, walk, key, Effect.Blocks, not walk.follow_cold) or
-      short_takes?(graph, walk, section.caller, key) or
+      (short_takes?(graph, walk, section.caller, key) and not defined?(graph, key)) or
       returns_at_once?(graph, walk, section.caller, key)
     )
 
@@ -583,6 +590,11 @@ def short_takes?(graph: Graph, walk: Walk, key: String, callee: String) -> Bool
 
   classes = graph.locks.get("#{key}>#{callee}").unwrap_or([])
   not classes.empty? and classes.all? do |c| short_class?(walk, c) end
+end
+
+# Whether every recorded call of `callee` in `key` is where `key` itself takes a lock its plain CC_ACQUIRES names.
+def own_take?(graph: Graph, key: String, callee: String) -> Bool
+  graph.own_takes.get("#{key}>#{callee}").unwrap_or(false)
 end
 
 # Whether a class is short: one the rules know, marked or named in `[assume] short_locks` (`named_class?`), or
@@ -1085,10 +1097,12 @@ end
 # path, and the walk does not go past one with the effect. It goes only through the functions that the project
 # defines (one it does not define is a call of a library), not into one that the project assumes away (`cut?`), and
 # not into one that never returns or is cold unless `walk.follow_cold`: that call is an error exit, not the path the
-# rule is about.
+# rule is about. A call that takes a short lock is not counted; when its callee is defined the walk still reads it
+# after its take, whose own annotated take is not counted again.
 def search(graph: Graph, walk: Walk, start: String, effect: Effect) -> List[List[String]]
   callers: Map[String, String] = {}
   callers = callers.put(start, start)
+  suppressed: Set[String] = Set.new([])
   queue = [start]
   found: List[List[String]] = []
   i = 0
@@ -1103,12 +1117,23 @@ def search(graph: Graph, walk: Walk, start: String, effect: Effect) -> List[List
     for callee in callees(graph, key)
       next if callers.key?(callee) or cut?(graph, walk, callee, effect, not walk.follow_cold)
 
-      if (
-        effect == Effect.Blocks and
-        (short_takes?(graph, walk, key, callee) or returns_at_once?(graph, walk, key, callee))
-      )
-        next
+      # The take a helper reached through a short edge makes itself was judged at that edge: not counted again here.
+      next if effect == Effect.Blocks and suppressed.include?(key) and own_take?(graph, key, callee)
+
+      if effect == Effect.Blocks and short_takes?(graph, walk, key, callee)
+        # A defined callee is read after its take, which may block; an undefined one is judged by the edge alone. A
+        # defined one that blocks itself falls through and is counted.
+        if defined?(graph, callee) and not has?(graph, walk.families, callee, effect)
+          callers = callers.put(callee, key)
+          suppressed = suppressed.add(callee)
+          queue = queue.push(callee)
+          next
+        end
+
+        next if not defined?(graph, callee)
       end
+
+      next if effect == Effect.Blocks and returns_at_once?(graph, walk, key, callee)
 
       callers = callers.put(callee, key)
       if has?(graph, walk.families, callee, effect)

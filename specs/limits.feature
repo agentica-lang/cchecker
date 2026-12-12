@@ -344,6 +344,29 @@ Feature: Time and memory on large generated inputs
       "incomplete_functions":[]
       """
 
+  Scenario: A loop of CC_ACQUIRES helper calls under a leveled lock stays in its bounds
+    Given the C file "loop.c" holds, with ITEMS as 300 times "lock_gate(rt); unlock_gate(rt);":
+      """
+      #include <pthread.h>
+      #include "cchecker.h"
+      struct queue { CC_LOCK_LEVEL(2) pthread_mutex_t mu; int n; };
+      struct runtime { CC_LOCK_LEVEL(1) pthread_mutex_t sync; pthread_mutex_t gate; };
+      void bump(struct runtime *rt) { pthread_mutex_lock(&rt->sync); pthread_mutex_unlock(&rt->sync); }
+      CC_ACQUIRES(rt->gate) void lock_gate(struct runtime *rt) { pthread_mutex_lock(&rt->gate); bump(rt); }
+      CC_RELEASES(rt->gate) void unlock_gate(struct runtime *rt) { pthread_mutex_unlock(&rt->gate); }
+      void f(struct runtime *rt, struct queue *q) {
+        pthread_mutex_lock(&q->mu);
+        for (int i = 0; i < 1; i++) { ITEMS }
+        pthread_mutex_unlock(&q->mu);
+      }
+      """
+    When I run cchecker with "--tools rules --json $DIR/loop.c -- -I../include" in at most 1500 MiB and 20 seconds
+    Then the exit code is 1
+    And the output includes:
+      """
+      "code":"CC-PATH-LOCK-ORDER"
+      """
+
   Scenario: A local struct of eight CC_OWNS fields set under conditions stays in its bounds
     Given the C file "fields.c" holds:
       """

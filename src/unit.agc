@@ -44,16 +44,18 @@ end
 
 ## A call of `caller`, a function key. A call through a slot has the place of the call, so the path rules find the
 ## functions that a call of a pointer under a lock reaches. A call that takes a lock (`Known.TAKES`, or a helper
-## marked CC_ACQUIRES) has the class of its lock in `lock` (`queue.mu`, or a global), "" when the rules cannot tell.
-## A call of `Known.FLAG_ARGUMENTS` has the value of its flags in `flags` when they are a constant, else -1, and
-## `named` says that they name the flag that
+## marked CC_ACQUIRES) has the classes of its locks in `locks` (`queue.mu`, or a global; "" for a lock of a known
+## take that the rules cannot tell, and none for another call). `own_take` says the call is where its caller itself
+## takes a lock its plain CC_ACQUIRES names, by the parameter the lock names. A call of `Known.FLAG_ARGUMENTS` has
+## the value of its flags in `flags` when they are a constant, else -1, and `named` says that they name the flag that
 ## makes it return at once as a constant of an enum.
 struct Call
   caller: String
   target: Target
   line: Int = 0
   column: Int = 0
-  lock: String = ""
+  locks: List[String] = []
+  own_take: Bool = false
   flags: Int = -1
   named: Bool = false
 end
@@ -1666,11 +1668,18 @@ def with_call(tables: Tables, scope: Scope, node: JSON.Value, found: Found) -> F
 
     call = Call(caller: scope.caller, target: Target.Direct(key))
     if Known.TAKES.include?(Ast.referenced_name(callee)) and parts.size > 1
-      call = call.with(lock: lock_class(slot_of(tables, scope, parts[1]).unwrap_or("")))
+      klass = lock_class(slot_of(tables, scope, parts[1]).unwrap_or(""))
+      call = call.with(locks: [klass])
+      if implements_take?(scope, parts[1])
+        call = call.with(own_take: true)
+      end
     end
 
-    if call.lock == ""
-      call = call.with(lock: annotated_lock_class(tables, scope, key, parts))
+    if call.locks.all? do |c| c == "" end
+      classes = annotated_lock_classes(tables, scope, key, parts)
+      if not classes.empty?
+        call = call.with(locks: classes)
+      end
     end
 
     # The flags of a call that a flag makes return at once, as the place of its argument says.
@@ -1698,38 +1707,91 @@ def with_call(tables: Tables, scope: Scope, node: JSON.Value, found: Found) -> F
   end
 end
 
-# The class of a lock a call takes by a plain CC_ACQUIRES of the callee: the class of the annotation when it has one,
-# else the class of the field or global passed at the parameter the lock names. "" when no class can be told. A call
-# records one lock, so a helper that acquires several locks gives only the first class that can be told.
-def annotated_lock_class(tables: Tables, scope: Scope, key: String, parts: List[JSON.Value]) -> String
+# The classes of the locks a call takes by the plain CC_ACQUIRES marks of the callee, each that can be told: the
+# class of the annotation when it has one, else, when the lock is the parameter itself (`*m`, `m[0]`), the class of
+# the field or global passed for it. A lock past its parameter (`i->mu`) with no class tells nothing: the argument
+# is its container, not the lock.
+def annotated_lock_classes(tables: Tables, scope: Scope, key: String, parts: List[JSON.Value]) -> List[String]
   case scope.callees.get(key)
     some(callee) ->
+      classes: List[String] = []
       for lock in callee.locks
         next if not lock.takes or lock.flag != "" or lock.tries or lock.pair != ""
 
-        return lock.class if lock.class != ""
+        if lock.class != ""
+          if not classes.include?(lock.class)
+            classes = classes.push(lock.class)
+          end
+        else
+          next if lock_path(lock).size != 1
 
-        at = param_at(lock)
-        if at >= 0 and at + 1 < parts.size
-          klass = lock_class(slot_of(tables, scope, parts[at + 1]).unwrap_or(""))
-          return klass if klass != ""
+          at = param_at(lock)
+          if at >= 0 and at + 1 < parts.size
+            klass = lock_class(slot_of(tables, scope, parts[at + 1]).unwrap_or(""))
+            if klass != "" and not classes.include?(klass)
+              classes = classes.push(klass)
+            end
+          end
         end
       end
 
-      ""
-    none -> ""
+      classes
+    none -> []
+  end
+end
+
+# Whether a known take in the caller is where the caller itself takes a lock a plain CC_ACQUIRES of its own names:
+# its first argument starts from the parameter the lock starts from, by place, so the names a prototype and the
+# definition give that parameter may differ.
+def implements_take?(scope: Scope, argument: JSON.Value) -> Bool
+  case scope.callees.get(scope.caller)
+    some(callee) ->
+      at = root_param_at(scope, argument)
+      return false if at < 0
+
+      callee.locks.any? do |lock|
+        lock.takes and lock.flag == "" and not lock.tries and lock.pair == "" and param_at(lock) == at
+      end
+
+    none -> false
+  end
+end
+
+# The place of the parameter an expression starts from; -1 when it starts from no parameter.
+def root_param_at(scope: Scope, expression: JSON.Value) -> Int
+  node = bare(expression)
+  case Ast.kind(node)
+    "DeclRefExpr" ->
+      return scope.params.get(Ast.referenced_name(node)).unwrap_or(-1) if Ast.referenced_kind(node) == "ParmVarDecl"
+
+      -1
+    "MemberExpr" ->
+      parts = Ast.children(node)
+      return -1 if parts.empty?
+
+      root_param_at(scope, parts.first)
+    "ArraySubscriptExpr" ->
+      parts = Ast.children(node)
+      return -1 if parts.empty?
+
+      root_param_at(scope, parts.first)
+    _ -> -1
   end
 end
 
 # The place of the parameter a lock text starts from, in the names its declaration carried; -1 when it names none.
 def param_at(lock: Flow.Annotated) -> Int
-  path = Flow.shown_of(lock.text).replace("*", "").replace("->", ".").split(".")
-  root = path.first.split("[").first
+  root = lock_path(lock).first.split("[").first
   for i in 0...lock.params.size
     return i if root != "" and lock.params[i] == root
   end
 
   -1
+end
+
+# The path of a lock text after its root: ["m"] for `*m`, ["q", "mu"] for `q->mu`.
+def lock_path(lock: Flow.Annotated) -> List[String]
+  Flow.shown_of(lock.text).replace("*", "").replace("->", ".").split(".")
 end
 
 # The callbacks of a call of libuv that runs them on the loop. A null pointer (`NULL`, 0) is no callback.
