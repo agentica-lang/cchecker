@@ -6,8 +6,9 @@
 ## ways C writes it (`r == 0`, `!r`, `r == EBUSY`, a switch), sets `r` to a constant or to a value cchecker cannot know,
 ## and sets a flag `q` whose address is taken (`*p = 1`), whose value written cchecker never knows: only its tests tell
 ## it, until the next write. An oracle runs the function over all its paths, counting the lock as docs/rules.md says
-## (at most twice either way) with what each path knows of `r` and `q`, and cchecker must report a code of the lock
-## rules if and only if a path breaks its rule. The law compares the codes only, not the path a finding shows.
+## (at most twice either way, clamped past that) with what each path knows of `r` and `q`, and cchecker must
+## report a code of the lock rules if and only if a path breaks its rule. The law compares the codes only, not
+## the path a finding shows.
 ##
 ## The marked helpers come in too: `try_m()` (CC_TRIES) is a trylock of `m` in another form of a `TRY`,
 ## `take_if(&k)` (CC_ACQUIRES_IF) takes `m` only where it sets `k`, `drop_if(k)` (CC_RELEASES_IF) releases it only
@@ -129,8 +130,9 @@ DRAWN = [
 # then is a constant written to the variable it tests a fact (docs/rules.md).
 GUARDING = [LOCK, UNLOCK, TRY, KEEP, ON, TAKEIF, DROPIF, RETURN, GOTO, BREAK, CONTINUE]
 
-# A lock taken more often than this on a path counts as taken this many times, and one released more often as released
-# this many times: the limit of docs/rules.md, so that a loop ends.
+# A lock taken more often than this on a path counts as taken this many times and is clamped (at a count of zero
+# it still owes a release), and one released more often as released this many times: the limit of docs/rules.md,
+# so that a loop ends.
 CLAMP = 2
 
 # What a path knows of `r` (`UNKNOWN`, `ZERO`: the trylock worked, `NONZERO`), of `r == EBUSY` (`UNKNOWN`, `YES`,
@@ -254,15 +256,14 @@ def agrees(ran: Result[Props.Output], generated: Program, source: String) -> Res
   ok()
 end
 
-# The rules that the states at the returns break: a lock held, or released more than taken.
+# The rules that the states at the returns break: a lock held (or clamped at zero), or released more than taken.
 def broken(states: List[Int]) -> List[String]
-  counts = states.map(&count_of)
   codes: List[String] = []
-  if counts.any? do |count| count > 0 end
+  if states.any? do |state| plain_of(state) > 0 or (plain_of(state) == 0 and clamped_of(state)) end
     codes = codes.push(NOT_RELEASED)
   end
 
-  if counts.any? do |count| count < 0 end
+  if states.any? do |state| plain_of(state) < 0 end
     codes = codes.push(NOT_HELD)
   end
 
@@ -529,13 +530,25 @@ def busy_side(o: Oracle, states: List[Int], value: Int) -> List[Int]
   merged([], allowed.map do |state| state_of(count_of(state), r_of(state), value, q_of(state), k_of(state)) end)
 end
 
-# One number for a count of the lock (from -CLAMP to CLAMP), what a path knows of `r`, of `r == EBUSY`, of `q` and of
-# `k`.
+# One number for the count of the lock encoded in a state (the count from -CLAMP to CLAMP, plus 5 once a take
+# clamped it), what a path knows of `r`, of `r == EBUSY`, of `q` and of `k`. The encoded count takes 12 values,
+# a multiple of KNOWS so the digits below it read as they did.
 def state_of(count: Int, r: Int, busy: Int, q: Int, k: Int) -> Int
-  ((((count + CLAMP) * KNOWS + r) * KNOWS + busy) * KNOWS + q) * KNOWS + k
+  ((((count + CLAMP) * 12 + r) * KNOWS + busy) * KNOWS + q) * KNOWS + k
 end
 
-def count_of(state: Int) -> Int = state / (KNOWS * KNOWS * KNOWS * KNOWS) - CLAMP
+def count_of(state: Int) -> Int = state / (12 * KNOWS * KNOWS * KNOWS) - CLAMP
+
+# Whether the lock of a state was taken past CLAMP on its path and so is clamped (its encoded count is past CLAMP).
+def clamped_of(state: Int) -> Bool = count_of(state) > CLAMP
+
+# The count of a state without the 5 its clamped mark adds.
+def plain_of(state: Int) -> Int
+  encoded = count_of(state)
+  return encoded - 5 if encoded > CLAMP
+
+  encoded
+end
 
 def r_of(state: Int) -> Int = (state / (KNOWS * KNOWS * KNOWS)) % KNOWS
 
@@ -561,7 +574,8 @@ def q_knowing(states: List[Int], value: Int) -> List[Int]
   merged([], allowed.map do |state| state_of(count_of(state), r_of(state), busy_of(state), value, k_of(state)) end)
 end
 
-# Each state after a take (or a release), its count held within CLAMP.
+# Each state after a take (or a release), its count held within CLAMP; a take at CLAMP clamps the lock, and a
+# release at -CLAMP (lost at the floor) clears the mark.
 def moved(states: List[Int], take: Bool) -> List[Int]
   by = -1
   if take
@@ -571,7 +585,21 @@ def moved(states: List[Int], take: Bool) -> List[Int]
   merged(
     [],
     states.map do |state|
-      count = [[count_of(state) + by, CLAMP].min.unwrap_or(0), -CLAMP].max.unwrap_or(0)
+      clamped = clamped_of(state)
+      count = plain_of(state)
+      if take and count >= CLAMP
+        clamped = true
+      end
+
+      if not take and count == -CLAMP
+        clamped = false
+      end
+
+      count = [[count + by, CLAMP].min.unwrap_or(0), -CLAMP].max.unwrap_or(0)
+      if clamped
+        count = count + 5
+      end
+
       state_of(count, r_of(state), busy_of(state), q_of(state), k_of(state))
     end,
   )

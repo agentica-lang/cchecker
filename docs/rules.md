@@ -224,7 +224,13 @@ objects (`lock(&a[i]->mu)`), hand over hand, or through a pointer set again
 between the lock and the unlock (`q = q->next`) can give false findings; the
 result of a trylock kept in a field or a global takes nothing; a global that a
 called function changes keeps the value the path knew; more than two takes (or
-releases) on a path with no release (or take) between count as two.
+releases) on a path with no release (or take) between count as two, and a take
+past two clamps the lock: a path that ends clamped at a count of zero still
+owes a release, so three takes with two releases is a finding. A further
+release counts past zero: for a lock (not a pair) that is a release with no
+take, and takes past the third are forgotten. A release lost past the floor of
+minus two clears the mark, so a path over-released and taken again to balance
+owes nothing.
 
 ### Jumps
 
@@ -360,7 +366,9 @@ The path goes from the call of `set` to the return (`7:3 calls mask_signals ->
   does nothing in one that never calls it. That includes a restore that a path
   reaches around the set (`if (bad) goto out; gc_pause(); ... out:
   gc_resume();`). A restore of two pairs is a finding only when it restores
-  neither. A set made more than twice on a path counts as twice.
+  neither. A set made more than twice on a path counts as twice and is
+  clamped: it still needs a restore, which a third restore pays by counting
+  past zero; a restore lost past minus two clears the mark.
 - The walk does not tie a variable to the set it records, so `if (paused)
   gc_resume();` after a conditional `gc_pause()`, and a toggle (`if (on) set();
   else restore();`), give findings, even when the restore is harmless to repeat:

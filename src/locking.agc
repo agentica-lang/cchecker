@@ -317,7 +317,8 @@ end
 
 private
 
-# A lock taken or released more times than this on one path counts as this many, so a loop ends.
+# A lock taken or released more times than this on one path counts as this many (and a take past it clamps the
+# lock, see State), so a loop ends.
 MAX_COUNT = 2
 
 # The states the walk of one function may visit, with the conditions and then without them. A function with more
@@ -338,7 +339,9 @@ HELPER_MARKS = ["acquires", "releases", "acquires_if", "releases_if", "tries"]
 struct State
   held: Map[String, Int]
   facts: Map[String, Bool]
-  # The pairs set more than MAX_COUNT times on the path: their count is a floor, so a restore at zero is no finding.
+  # The locks taken more than MAX_COUNT times on the path: their count is a floor, so a restore at zero is no
+  # finding, a lock at zero still owes a release (with_exit), and a pair restore at zero counts past it, paying
+  # the clamped take. A release lost at the floor count -MAX_COUNT clears the mark.
   clamped: Set[String]
 end
 
@@ -656,7 +659,8 @@ def with_jump(found: Map[String, Finding], walker: Walker, item: Item, event: Ev
 
       step = Step(text: jump_text(site, stops?(site, walker.functions), walker.functions))
       held = item.state.held.select do |key, _count| not walker.caught.include?(key) end
-      kept = with_exit(found, walker, item.state.with(held: held), item.path.push(step), true)
+      clamped = item.state.clamped.difference(walker.caught)
+      kept = with_exit(found, walker, item.state.with(held: held, clamped: clamped), item.path.push(step), true)
       source = jump_source(site, walker.functions)
       return kept if source == ""
 
@@ -773,7 +777,7 @@ def after_call(item: Item, site: Site) -> Item
   clamped = item.state.clamped
   steps = item.path
   for lock in site.takes
-    if lock.pair != "" and held.get(lock.key, 0) >= MAX_COUNT
+    if held.get(lock.key, 0) >= MAX_COUNT
       clamped = clamped.add(lock.key)
     end
 
@@ -794,7 +798,15 @@ def after_call(item: Item, site: Site) -> Item
       text = "calls #{site.name}"
     end
 
-    if lock.pair == "" or held.get(lock.key, 0) > 0
+    # A pair restore at zero does nothing, unless the pair is clamped: then it counts past zero, paying the
+    # clamped set instead of leaving the path owing one at the exit. A release at the floor count is lost by
+    # counted; losing one there clears the clamped mark, so a path balanced again after over-releasing too
+    # much owes nothing at the exit.
+    if lock.pair == "" or held.get(lock.key, 0) > 0 or clamped.include?(lock.key)
+      if held.get(lock.key, 0) == -MAX_COUNT
+        clamped = clamped.delete(lock.key)
+      end
+
       held = counted(held, lock.key, -1)
     end
 
@@ -820,8 +832,10 @@ def counted(held: Map[String, Int], key: String, by: Int) -> Map[String, Int]
   held.put(key, count)
 end
 
-# The findings of a path that ends: each lock it holds that it took, and each it released and did not take. One finding
-# for each code and lock: the first path, which is a shortest one.
+# The findings of a path that ends: each lock it holds that it took, each clamped lock at a count of zero (it took
+# one more than the count shows, past MAX_COUNT), and each lock it released and did not take. A pair counted past
+# zero by a restore that paid its clamped set owes nothing. One finding for each code and lock: the first path,
+# which is a shortest one.
 def with_exit(
   found: Map[String, Finding],
   walker: Walker,
@@ -830,22 +844,34 @@ def with_exit(
   failed: Bool,
 ) -> Map[String, Finding]
   kept = found
-  for key in state.held.keys
-    count = state.held[key]
+  keys = Set.new(state.held.keys)
+  for key in state.clamped
+    keys = keys.add(key)
+  end
+
+  for key in keys
+    count = state.held.get(key, 0)
+    clamped = state.clamped.include?(key)
     paired = walker.locks.get(key).map do |lock| lock.pair end
     restore = paired.unwrap_or("")
-    code = NOT_RELEASED
+    code = ""
     if restore != ""
-      code = PAIR_NOT_RESTORED
+      if count > 0 or (count == 0 and clamped)
+        code = PAIR_NOT_RESTORED
+      end
     elsif count < 0
       code = NOT_HELD
+    elsif count > 0 or (count == 0 and clamped)
+      code = NOT_RELEASED
     end
 
-    # The body of a set with its own pair leaves the other pairs set for its caller, unless it returns an error.
-    trusted = code == PAIR_NOT_RESTORED and walker.own_set and not failed
-    id = "#{code} #{key}"
-    if not trusted and not kept.key?(id)
-      kept = kept.put(id, finding(walker.body, code, key, restore, path))
+    if code != ""
+      # The body of a set with its own pair leaves the other pairs set for its caller, unless it returns an error.
+      trusted = code == PAIR_NOT_RESTORED and walker.own_set and not failed
+      id = "#{code} #{key}"
+      if not trusted and not kept.key?(id)
+        kept = kept.put(id, finding(walker.body, code, key, restore, path))
+      end
     end
   end
 
