@@ -152,6 +152,515 @@ Feature: What the project assumes of its functions
       | a static by file   |                       | pthread_mutex_lock(&mine); pthread_mutex_unlock(&mine);                                   | short_locks = ["mine@lock.c"] | 0  |
       | a wrapper assumed  |                       | lock_big(q); pthread_mutex_unlock(&q->big);                                               |                            | 0    |
 
+  Scenario Outline: A lock taken through a CC_ACQUIRES helper (<case>)
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      CC_ACQUIRES(*m) void take_it(pthread_mutex_t *m) { pthread_mutex_lock(m); }
+      CC_RELEASES(*m) void drop_it(pthread_mutex_t *m) { pthread_mutex_unlock(m); }
+      <more>
+      CC_SHORT void tick(struct queue *q) { take_it(<lock>); q->n++; drop_it(<lock>); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is <exit>
+    And the output <found>:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+    Examples:
+      | case       | lock     | more                                                                                                           | exit | found            |
+      | named      | &q->mu   |                                                                                                                  | 0    | does not include |
+      | another    | &q->big  | void bump(struct queue *q) { pthread_mutex_lock(&q->mu); q->n++; pthread_mutex_unlock(&q->mu); }              | 1    | includes         |
+
+  Scenario Outline: The body after a CC_ACQUIRES helper's take still counts (<case>)
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { CC_NO_SYSCALL_UNDER() pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      void bump(struct queue *q) { pthread_mutex_lock(&q->big); q->n++; pthread_mutex_unlock(&q->big); }
+      CC_ACQUIRES(q->mu) void lock_gate(struct queue *q) { pthread_mutex_lock(&q->mu); <after> }
+      CC_RELEASES(q->mu) void unlock_gate(struct queue *q) { pthread_mutex_unlock(&q->mu); }
+      CC_SHORT void tick(struct queue *q) { lock_gate(q); unlock_gate(q); }
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is <exit>
+    And the output <found>:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+    Examples:
+      | case       | after     | exit | found            |
+      | a long take | bump(q);  | 1    | includes         |
+      | nothing     |           | 0    | does not include |
+
+  Scenario Outline: A helper that acquires two locks is judged by both (<case>)
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      CC_ACQUIRES(*a, *b) void take_both(pthread_mutex_t *a, pthread_mutex_t *b) { pthread_mutex_lock(a); pthread_mutex_lock(b); }
+      CC_RELEASES(*a, *b) void drop_both(pthread_mutex_t *a, pthread_mutex_t *b) { pthread_mutex_unlock(a); pthread_mutex_unlock(b); }
+      CC_SHORT void tick(struct queue *q) { take_both(&q->mu, &q->big); q->n++; drop_both(&q->mu, &q->big); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = <list>
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is <exit>
+    And the output <found>:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+    Examples:
+      | case               | list                              | exit | found            |
+      | both short         | ["queue.mu", "queue.big"]         | 0    | does not include |
+      | only mu short      | ["queue.mu"]                      | 1    | includes         |
+
+  Scenario: A helper that takes another lock beside its own is not exempted
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { CC_NO_SYSCALL_UNDER() pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      CC_ACQUIRES(q->mu) void lock_gate(struct queue *q) { pthread_mutex_lock(&q->mu); pthread_mutex_lock(&q->big); q->n++; pthread_mutex_unlock(&q->big); }
+      CC_RELEASES(q->mu) void unlock_gate(struct queue *q) { pthread_mutex_unlock(&q->mu); }
+      CC_SHORT void tick(struct queue *q) { lock_gate(q); unlock_gate(q); }
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is 1
+    And the output includes:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+  Scenario Outline: A helper reached through a short lock is judged on a later long route too (<case>)
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      CC_ACQUIRES(*m) void lock_it(pthread_mutex_t *m) { pthread_mutex_lock(m); }
+      CC_RELEASES(*m) void unlock_it(pthread_mutex_t *m) { pthread_mutex_unlock(m); }
+      void via_short(struct queue *q) { lock_it(&q->mu); unlock_it(&q->mu); }
+      void via_big(struct queue *q) { lock_it(&q->big); unlock_it(&q->big); }
+      CC_SHORT void tick(struct queue *q) { <calls> }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is <exit>
+    And the output <found>:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+    Examples:
+      | case       | calls                          | exit | found            |
+      | short first | via_short(q); via_big(q);     | 1    | includes         |
+      | big first   | via_big(q); via_short(q);     | 1    | includes         |
+      | both short  | via_short(q); via_short(q);   | 0    | does not include |
+
+  Scenario Outline: A lock forwarded through a helper is judged at the outer call (<case>)
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      CC_ACQUIRES(*m) void lock_it(pthread_mutex_t *m) { pthread_mutex_lock(m); }
+      CC_RELEASES(*m) void unlock_it(pthread_mutex_t *m) { pthread_mutex_unlock(m); }
+      CC_ACQUIRES(*m) void gate(pthread_mutex_t *m) { lock_it(m); }
+      CC_RELEASES(*m) void ungate(pthread_mutex_t *m) { unlock_it(m); }
+      CC_SHORT void tick(struct queue *q) { <calls> }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is <exit>
+    And the output <found>:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+    Examples:
+      | case        | calls                                                        | exit | found            |
+      | forwarded   | lock_it(&q->mu); gate(&q->mu); ungate(&q->mu); unlock_it(&q->mu); | 0    | does not include |
+      | a big lock  | lock_it(&q->mu); gate(&q->big); ungate(&q->big); unlock_it(&q->mu); | 1    | includes         |
+
+  Scenario: A helper lock past the forwarded parameter is not the gate's lock
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct box { pthread_mutex_t big; };
+      struct gatebox { struct box inner; };
+      CC_ACQUIRES(*p->big) void lock_big(struct box *p) { pthread_mutex_lock(&p->big); }
+      CC_RELEASES(*p->big) void unlock_big(struct box *p) { pthread_mutex_unlock(&p->big); }
+      CC_ACQUIRES(*g) void gate(struct box *g) { lock_big(g); unlock_big(g); }
+      CC_RELEASES(*g) void ungate(struct box *g) { unlock_big(g); }
+      CC_SHORT void tick(struct gatebox *gb) { gate(&gb->inner); ungate(&gb->inner); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["gatebox.inner"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is 1
+    And the output includes:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+  Scenario: What a forwarded helper does after its take still counts
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      struct queue shared_q;
+      void bump(void) { pthread_mutex_lock(&shared_q.big); shared_q.n++; pthread_mutex_unlock(&shared_q.big); }
+      CC_ACQUIRES(*m) void lock_it(pthread_mutex_t *m) { pthread_mutex_lock(m); bump(); }
+      CC_RELEASES(*m) void unlock_it(pthread_mutex_t *m) { pthread_mutex_unlock(m); }
+      CC_ACQUIRES(*m) void gate(pthread_mutex_t *m) { lock_it(m); }
+      CC_RELEASES(*m) void ungate(pthread_mutex_t *m) { unlock_it(m); }
+      CC_SHORT void tick(struct queue *q) { gate(&q->mu); ungate(&q->mu); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is 1
+    And the output includes:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+  Scenario Outline: A declared helper reached through a short lock is judged on a later long route (<case>)
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      CC_ACQUIRES(*m) void lock_it(pthread_mutex_t *m);
+      CC_RELEASES(*m) void unlock_it(pthread_mutex_t *m);
+      void via_short(struct queue *q) { lock_it(&q->mu); unlock_it(&q->mu); }
+      void via_big(struct queue *q) { lock_it(&q->big); unlock_it(&q->big); }
+      CC_SHORT void tick(struct queue *q) { <calls> }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is <exit>
+    And the output <found>:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+    Examples:
+      | case        | calls                          | exit | found            |
+      | short first | via_short(q); via_big(q);     | 1    | includes         |
+      | big first   | via_big(q); via_short(q);     | 1    | includes         |
+      | both short  | via_short(q); via_short(q);   | 0    | does not include |
+
+  Scenario Outline: A helper reached through a plain call is read unsuppressed (<case>)
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      struct ops { void (*take)(pthread_mutex_t *m); void (*drop)(pthread_mutex_t *m); };
+      CC_ACQUIRES(*m) void lock_it(pthread_mutex_t *m) { pthread_mutex_lock(m); }
+      CC_RELEASES(*m) void unlock_it(pthread_mutex_t *m) { pthread_mutex_unlock(m); }
+      void setup(struct ops *o) { o->take = lock_it; o->drop = unlock_it; }
+      void via_short(struct queue *q) { lock_it(&q->mu); unlock_it(&q->mu); }
+      void via_plain(struct ops *o, pthread_mutex_t *m) { o->take(m); o->drop(m); }
+      CC_SHORT void tick(struct queue *q, struct ops *o) { <calls> }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is 1
+    And the output includes:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+    Examples:
+      | case        | calls                              |
+      | short first | via_short(q); via_plain(o, &q->big); |
+      | plain first | via_plain(o, &q->big); via_short(q); |
+
+  Scenario Outline: A helper that reaches itself (<case>)
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { pthread_mutex_t mu; int n; };
+      struct ops { void (*again_fn)(pthread_mutex_t *m, int again, struct ops *o); };
+      CC_RELEASES(*m) void unhh(pthread_mutex_t *m) { pthread_mutex_unlock(m); }
+      CC_ACQUIRES(*m) void hh(pthread_mutex_t *m, int again, struct ops *o) { <recurse> pthread_mutex_lock(m); }
+      <setup>
+      CC_SHORT void tick(struct queue *q, struct ops *o) { hh(&q->mu, 1, o); unhh(&q->mu); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is <exit>
+    And the output <found>:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+    Examples:
+      | case              | recurse                          | setup                                          | exit | found            |
+      | through a pointer | if (again) { o->again_fn(m, 0, o); } | void setup(struct ops *o) { o->again_fn = hh; } | 1    | includes         |
+      | direct            | if (again) { hh(m, 0, o); }      |                                                  | 0    | does not include |
+
+  Scenario: A helper whose body takes nothing is not counted on a long route
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      CC_ACQUIRES(*m) void hh(pthread_mutex_t *m) { (void)m; }
+      CC_RELEASES(*m) void unhh(pthread_mutex_t *m) { (void)m; }
+      void via_short(struct queue *q) { hh(&q->mu); unhh(&q->mu); }
+      void via_big(struct queue *q) { hh(&q->big); unhh(&q->big); }
+      CC_SHORT void tick(struct queue *q) { via_short(q); via_big(q); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is 0
+    And the output does not include:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+  Scenario: A gate forwarding both locks to a multi-lock helper is clean when both are short
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      CC_ACQUIRES(*a, *b) void lock_multi(pthread_mutex_t *a, pthread_mutex_t *b) { pthread_mutex_lock(a); pthread_mutex_lock(b); }
+      CC_RELEASES(*a, *b) void unlock_multi(pthread_mutex_t *a, pthread_mutex_t *b) { pthread_mutex_unlock(a); pthread_mutex_unlock(b); }
+      CC_ACQUIRES(*a, *b) void gate(pthread_mutex_t *a, pthread_mutex_t *b) { lock_multi(a, b); }
+      CC_RELEASES(*a, *b) void ungate(pthread_mutex_t *a, pthread_mutex_t *b) { unlock_multi(a, b); }
+      CC_SHORT void tick(struct queue *q) { gate(&q->mu, &q->big); ungate(&q->mu, &q->big); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu", "queue.big"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is 0
+    And the output does not include:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+  Scenario: A gate forwarding one lock to a multi-lock helper is clean when both locks are short
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      CC_ACQUIRES(*a, *b) void lock_multi(pthread_mutex_t *a, pthread_mutex_t *b) { pthread_mutex_lock(a); pthread_mutex_lock(b); }
+      CC_RELEASES(*a, *b) void unlock_multi(pthread_mutex_t *a, pthread_mutex_t *b) { pthread_mutex_unlock(a); pthread_mutex_unlock(b); }
+      CC_ACQUIRES(g->mu) void gate(struct queue *g) { lock_multi(&g->mu, &g->big); }
+      CC_RELEASES(g->mu) void ungate(struct queue *g) { unlock_multi(&g->mu, &g->big); }
+      CC_SHORT void tick(struct queue *q) { gate(q); ungate(q); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu", "queue.big"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is 0
+    And the output does not include:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+  Scenario: A gate forwarding a lock it does not take is not short on the untold lock
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      CC_ACQUIRES(*a, *b) void lock_both(pthread_mutex_t *a, pthread_mutex_t *b) { pthread_mutex_lock(a); pthread_mutex_lock(b); }
+      CC_RELEASES(*a, *b) void unlock_both(pthread_mutex_t *a, pthread_mutex_t *b) { pthread_mutex_unlock(a); pthread_mutex_unlock(b); }
+      CC_ACQUIRES(*m) void gate(pthread_mutex_t *m, pthread_mutex_t *other) { lock_both(m, other); }
+      CC_RELEASES(*m) void ungate(pthread_mutex_t *m, pthread_mutex_t *other) { unlock_both(m, other); }
+      CC_SHORT void tick(struct queue *q) { gate(&q->mu, &q->big); ungate(&q->mu, &q->big); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is 1
+    And the output includes:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+  Scenario: A defined helper taking an opaque lock through a declared helper is not short
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { CC_NO_SYSCALL_UNDER() pthread_mutex_t mu; int n; };
+      struct impl;
+      CC_ACQUIRES(i->mu) void take_impl(struct impl *i);
+      CC_RELEASES(i->mu) void drop_impl(struct impl *i);
+      CC_ACQUIRES(q->mu, i->mu) void lock_both(struct queue *q, struct impl *i) { pthread_mutex_lock(&q->mu); take_impl(i); }
+      CC_RELEASES(q->mu, i->mu) void unlock_both(struct queue *q, struct impl *i) { pthread_mutex_unlock(&q->mu); drop_impl(i); }
+      CC_SHORT void tick(struct queue *q, struct impl *i) { lock_both(q, i); unlock_both(q, i); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is 1
+    And the output includes:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+  Scenario Outline: A gate taking the lock a helper takes by a field (<case>)
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct box { pthread_mutex_t mu; pthread_mutex_t big; };
+      CC_ACQUIRES(*p->big) void lock_big(struct box *p) { pthread_mutex_lock(&p->big); }
+      CC_RELEASES(*p->big) void unlock_big(struct box *p) { pthread_mutex_unlock(&p->big); }
+      CC_ACQUIRES(g-><field>) void gate(struct box *g) { lock_big(g); }
+      CC_RELEASES(g-><field>) void ungate(struct box *g) { unlock_big(g); }
+      CC_SHORT void tick(struct box *b) { gate(b); ungate(b); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["box.<field>"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is <exit>
+    And the output <found>:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+    Examples:
+      | case        | field | exit | found            |
+      | the same    | big   | 0    | does not include |
+      | another     | mu  | 1    | includes         |
+
+  Scenario: A helper with a lock that cannot be told is not short
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { CC_NO_SYSCALL_UNDER() pthread_mutex_t mu; int n; };
+      struct impl;
+      CC_ACQUIRES(q->mu, i->mu) void lock_both(struct queue *q, struct impl *i);
+      CC_RELEASES(q->mu, i->mu) void unlock_both(struct queue *q, struct impl *i);
+      CC_SHORT void tick(struct queue *q, struct impl *i) { lock_both(q, i); q->n++; unlock_both(q, i); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is 1
+    And the output includes:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
+  Scenario: A defined helper with a lock that cannot be told is not short
+    Given the C file "lock.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { CC_NO_SYSCALL_UNDER() pthread_mutex_t mu; int n; };
+      CC_ACQUIRES(q->mu, *m) void lock_both(struct queue *q, pthread_mutex_t *m) { pthread_mutex_lock(&q->mu); pthread_mutex_lock(m); }
+      CC_RELEASES(q->mu, *m) void unlock_both(struct queue *q, pthread_mutex_t *m) { pthread_mutex_unlock(&q->mu); pthread_mutex_unlock(m); }
+      CC_SHORT void tick(struct queue *q, pthread_mutex_t *m) { lock_both(q, m); q->n++; unlock_both(q, m); }
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules --json lock.c -- -I../../../include"
+    Then the exit code is 1
+    And the output includes:
+      """
+      "CC-EFFECT-SHORT-BLOCKS"
+      """
+
   Scenario Outline: A short lock leaves the other rules and the other locks as they are (<case>)
     Given the C file "rest.c" holds:
       """
@@ -205,6 +714,90 @@ Feature: What the project assumes of its functions
     And the errors include:
       """
       no function, lock or field of the compile database is named queue.mux (assume.short_locks)
+      """
+
+  Scenario: A class taken only through a CC_ACQUIRES helper can be named in [assume] short_locks
+    Given the C file "lock.c" holds:
+      """
+      #include <pthread.h>
+      #include "cchecker.h"
+      struct queue { pthread_mutex_t mu; int n; };
+      CC_ACQUIRES(*m) void take_it(pthread_mutex_t *m) { pthread_mutex_lock(m); }
+      CC_RELEASES(*m) void drop_it(pthread_mutex_t *m) { pthread_mutex_unlock(m); }
+      void tick(struct queue *q) { take_it(&q->mu); q->n++; drop_it(&q->mu); }
+      """
+    And the file "compile_commands.json" holds:
+      """
+      [{"directory": ".", "file": "lock.c", "arguments": ["cc", "-c", "lock.c", "-I../../../include"]}]
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules"
+    Then the exit code is 0
+
+  Scenario: short_locks can name both locks a CC_ACQUIRES helper acquires
+    Given the C file "lock.c" holds:
+      """
+      #include <pthread.h>
+      #include "cchecker.h"
+      struct queue { pthread_mutex_t mu; pthread_mutex_t big; int n; };
+      CC_ACQUIRES(*a, *b) void take_both(pthread_mutex_t *a, pthread_mutex_t *b) { pthread_mutex_lock(a); pthread_mutex_lock(b); }
+      CC_RELEASES(*a, *b) void drop_both(pthread_mutex_t *a, pthread_mutex_t *b) { pthread_mutex_unlock(a); pthread_mutex_unlock(b); }
+      void tick(struct queue *q) { take_both(&q->mu, &q->big); q->n++; drop_both(&q->mu, &q->big); }
+      """
+    And the file "compile_commands.json" holds:
+      """
+      [{"directory": ".", "file": "lock.c", "arguments": ["cc", "-c", "lock.c", "-I../../../include"]}]
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["queue.mu", "queue.big"]
+      """
+    When I run cchecker in its folder with "--tools rules"
+    Then the exit code is 0
+
+  Scenario: A class behind an opaque parameter is not the container passed for it
+    Given the C file "a.c" holds:
+      """
+      #include <pthread.h>
+      #include "cchecker.h"
+      struct impl;
+      struct owner { struct impl *impl; int n; };
+      CC_ACQUIRES(i->mu) void lock_it(struct impl *i);
+      CC_RELEASES(i->mu) void unlock_it(struct impl *i);
+      void tick(struct owner *o) { lock_it(o->impl); o->n++; unlock_it(o->impl); }
+      """
+    And the C file "b.c" holds:
+      """
+      #include <pthread.h>
+      struct impl { pthread_mutex_t mu; int n; };
+      void bump(struct impl *i) { pthread_mutex_lock(&i->mu); i->n++; pthread_mutex_unlock(&i->mu); }
+      """
+    And the file "compile_commands.json" holds:
+      """
+      [{"directory": ".", "file": "a.c", "arguments": ["cc", "-c", "a.c", "-I../../../include"]}, {"directory": ".", "file": "b.c", "arguments": ["cc", "-c", "b.c"]}]
+      """
+    And the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["impl.mu"]
+      """
+    When I run cchecker in its folder with "--tools rules"
+    Then the exit code is 0
+    Given the file "cchecker.toml" holds:
+      """
+      [assume]
+      short_locks = ["owner.impl"]
+      """
+    When I run cchecker in its folder with "--tools rules"
+    Then the exit code is 2
+    And the errors include:
+      """
+      no function, lock or field of the compile database is named owner.impl (assume.short_locks)
       """
 
   Scenario: A name of [assume] holds for the static functions of that name in every file

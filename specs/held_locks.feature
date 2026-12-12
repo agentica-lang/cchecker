@@ -350,6 +350,31 @@ Feature: What runs while a lock is held
       | a nested take  | void f(runtime_t *rt) { rt_lock(rt); nested(rt); rt_unlock(rt); }                                                                         |
       | no level       | void f(runtime_t *rt) { pthread_mutex_lock(&rt->q->mu); pthread_mutex_lock(&rt->q->free_mu); pthread_mutex_unlock(&rt->q->free_mu); pthread_mutex_unlock(&rt->q->mu); } |
 
+  Scenario Outline: A lock taken through a CC_ACQUIRES helper is checked in its callees too (<case>)
+    Given the C file "order.c" holds:
+      """
+      #include "pthread.h" /* found in the system folders */
+      #include "cchecker.h"
+
+      struct queue { CC_LOCK_LEVEL(2) pthread_mutex_t mu; int n; };
+      struct runtime { CC_LOCK_LEVEL(1) pthread_mutex_t sync; pthread_mutex_t gate; };
+      void bump(struct runtime *rt) { pthread_mutex_lock(&rt->sync); pthread_mutex_unlock(&rt->sync); }
+      CC_ACQUIRES(rt->gate) void lock_gate(struct runtime *rt) { pthread_mutex_lock(&rt->gate); bump(rt); }
+      CC_RELEASES(rt->gate) void unlock_gate(struct runtime *rt) { pthread_mutex_unlock(&rt->gate); }
+      <code>
+      """
+    When I run cchecker with "--tools rules --json $DIR/order.c -- -I../include"
+    Then the exit code is <exit>
+    And the output <found>:
+      """
+      "code":"CC-PATH-LOCK-ORDER"
+      """
+
+    Examples:
+      | case               | code                                                                                                                                        | exit | found            |
+      | through the helper | void f(struct runtime *rt, struct queue *q) { pthread_mutex_lock(&q->mu); lock_gate(rt); unlock_gate(rt); pthread_mutex_unlock(&q->mu); } | 1    | includes         |
+      | nothing held       | void f(struct runtime *rt, struct queue *q) { (void)q; lock_gate(rt); unlock_gate(rt); }                                                   | 0    | does not include |
+
   Scenario: The levels and the marks of a field hold in the other files of the run
     Given the C file "queue.h" holds:
       """

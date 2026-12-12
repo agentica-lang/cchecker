@@ -243,13 +243,20 @@ for the field `mu` of `struct queue`, the name of a global, and for a static
 global its name (every static global of that name) or `name@path`
 (`big_lock@src/queue.c`). Taking it (`pthread_mutex_lock(&q->mu)`) is not
 blocking for `CC_SHORT`; the rule on what runs under it still checks that no
-system call does, and `CC_HOT` still counts the call. A lock the rules cannot
-tell is not short: one named through a parameter, or through a local that points
-to it. A lock wrapper is assumed short with `CC_ASSUME_SHORT` or `[assume]
-short`. A class of `short_locks` that no lock of the compile database has is an
-error.
+system call does, and `CC_HOT` still counts the call. A call of a helper marked
+`CC_ACQUIRES` counts as a take of the class of the lock it marks: `queue.mu`
+for `CC_ACQUIRES(q->mu)`, and for `CC_ACQUIRES(*m)` on a mutex pointer the class
+of the field or global passed for `m` (`take_it(&q->mu)`), so `short_locks` can
+name a class taken only through such a helper. If a helper acquires several
+locks and any of them cannot be told, a call of it is not short. A lock the rules
+cannot tell is not short: one named through a parameter in a direct take, or
+through a local that points to it (a helper's parameter tells its class when the
+argument does, as above).
+A lock wrapper is assumed short with `CC_ASSUME_SHORT` or `[assume] short`. A
+class of `short_locks` that no lock of the compile database has is an error.
 
-A lock that reaches a wrapper as a parameter has no class to name. An entry
+A lock that reaches a wrapper as a parameter, with no `CC_ACQUIRES` mark to name
+its class, has no class to name. An entry
 `name(N)` of `short_locks` (`uv_mutex_lock(0)`, `my_lock(0)`) says that every
 lock taken through that wrapper is short: a call of a known take such as
 `uv_mutex_lock`, and the takes inside a function of the project of that name,

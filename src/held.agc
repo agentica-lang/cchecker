@@ -294,14 +294,22 @@ def out_of_order(rules: Rules, body: Body, held: List[Held], site: Site, at: Str
     end
   end
 
-  return found if not site.takes.empty? or not site.drops.empty?
+  return found if not site.drops.empty?
 
   # A function that takes the class of a lock held may take that very lock again, which a lock that counts its nested
-  # takes allows: only another class is out of order.
+  # takes allows: only another class is out of order. The lock the call takes itself was checked above through
+  # `waited`, so a helper marked CC_ACQUIRES also has the other classes it reaches checked here.
   classes = reached_by(rules, body, site)
   if site.idle and rules.idle_classes.key?(site.key)
     classes = rules.idle_classes[site.key].to_a
   end
+
+  named: List[String] = []
+  for lock in site.takes
+    named = named.push(lock.class)
+  end
+
+  classes = classes.select do |c| not named.include?(c) end
 
   for class in classes
     for h in leveled

@@ -33,14 +33,16 @@ NONBLOCKING = "nonblocking"
 ## by its caller and place (`caller LINE:COL`). `locks` are the classes of the locks that a function takes with each
 ## call of a lock function, by caller and callee (`caller>callee`), "" for a lock the rules cannot tell, and `quiet`
 ## whether each call of a function of `Known.FLAG_ARGUMENTS` has the flag that makes it return at once, by the same
-## key. `unknown_targets` are the targets whose flags the rules do not know, of the units that call one with a
-## constant flag.
+## key. `own_takes` says, by the same key, that every recorded call of that edge is where its caller itself takes a
+## lock its plain CC_ACQUIRES names. `unknown_targets` are the targets whose flags the rules do not know, of the
+## units that call one with a constant flag.
 struct Graph
   functions: Map[String, Function]
   edges: Map[String, List[Target]]
   slots: Map[String, List[String]]
   pointers: Map[String, List[String]] = {}
   locks: Map[String, List[String]] = {}
+  own_takes: Map[String, Bool] = {}
   quiet: Map[String, List[Bool]] = {}
   unknown_targets: List[String] = []
   declared: Map[String, List[String]] = {}
@@ -324,6 +326,7 @@ def graph_of(units: List[Unit]) -> Graph
   edges: Map[String, List[Target]] = {}
   pointers: Map[String, List[String]] = {}
   locks: Map[String, List[String]] = {}
+  own_takes: Map[String, Bool] = {}
   quiet: Map[String, List[Bool]] = {}
   unknown: List[String] = []
   declared: Map[String, List[String]] = {}
@@ -344,9 +347,10 @@ def graph_of(units: List[Unit]) -> Graph
       end
 
       case call.target
-        Target.Direct(to) if Known.TAKES.include?(name_of_key(functions, to)) ->
+        Target.Direct(to) if not call.locks.empty? or Known.TAKES.include?(name_of_key(functions, to)) ->
           at = "#{call.caller}>#{to}"
-          locks = locks.put(at, locks.get(at).unwrap_or([]).push(call.lock))
+          locks = locks.put(at, locks.get(at).unwrap_or([]).concat(call.locks))
+          own_takes = own_takes.put(at, own_takes.get(at).unwrap_or(true) and call.own_take)
         Target.Direct(to) if Known.FLAG_ARGUMENTS.key?(name_of_key(functions, to)) ->
           at = "#{call.caller}>#{to}"
           callee = name_of_key(functions, to)
@@ -375,6 +379,7 @@ def graph_of(units: List[Unit]) -> Graph
     slots: slots_of(stores),
     pointers: pointers,
     locks: locks,
+    own_takes: own_takes,
     quiet: quiet,
     unknown_targets: unknown,
     declared: declared,
@@ -564,10 +569,12 @@ def blocks?(graph: Graph, walk: Walk, section: Section, blocking: Set[String]) -
   # the short rule reaches nothing through it.
   return section.pointer if targets.empty?
 
+  # A defined helper that takes a short lock is not skipped whole: `blocking` comes from `search`, which reads what
+  # its body does after the take.
   targets.any? do |key|
     skipped = (
       cut?(graph, walk, key, Effect.Blocks, not walk.follow_cold) or
-      short_takes?(graph, walk, section.caller, key) or
+      (short_takes?(graph, walk, section.caller, key) and not defined?(graph, key)) or
       returns_at_once?(graph, walk, section.caller, key)
     )
 
@@ -583,6 +590,17 @@ def short_takes?(graph: Graph, walk: Walk, key: String, callee: String) -> Bool
 
   classes = graph.locks.get("#{key}>#{callee}").unwrap_or([])
   not classes.empty? and classes.all? do |c| short_class?(walk, c) end
+end
+
+# Whether every recorded call of `callee` in `key` is where `key` itself takes a lock its plain CC_ACQUIRES names.
+def own_take?(graph: Graph, key: String, callee: String) -> Bool
+  graph.own_takes.get("#{key}>#{callee}").unwrap_or(false)
+end
+
+# Whether a call of `callee` in `key` has locks recorded for it: a known take, or a helper whose plain CC_ACQUIRES
+# marks the call as taking them ("" among them for one the rules cannot tell).
+def takes_locks?(graph: Graph, key: String, callee: String) -> Bool
+  not graph.locks.get("#{key}>#{callee}").unwrap_or([]).empty?
 end
 
 # Whether a class is short: one the rules know, marked or named in `[assume] short_locks` (`named_class?`), or
@@ -1082,11 +1100,19 @@ end
 
 # A walk of the graph in breadth from `start`, which gives the keys of the path to each function with the effect, in
 # the order it reaches them, and stops at the first unless `walk.all`. A function is reached once, by its shortest
-# path, and the walk does not go past one with the effect. It goes only through the functions that the project
+# path (the Blocks walk reads it in two modes, by `search_blocks`), and the walk does not go past one with the effect.
+# It goes only through the functions that the project
 # defines (one it does not define is a call of a library), not into one that the project assumes away (`cut?`), and
 # not into one that never returns or is cold unless `walk.follow_cold`: that call is an error exit, not the path the
-# rule is about.
+# rule is about. A call that takes a short lock is not counted; when its callee is defined the walk still reads it
+# after its take, whose own annotated take is not counted again (a defined callee on that take is entered suppressed
+# and read likewise). An undefined callee with recorded locks that are
+# not all short is counted itself, as a library take is. The Blocks walk (`search_blocks`) reads each node in two
+# modes, suppressed and unsuppressed, so a later call of a helper counts by its own edge however the walk first
+# reached it.
 def search(graph: Graph, walk: Walk, start: String, effect: Effect) -> List[List[String]]
+  return search_blocks(graph, walk, start) if effect == Effect.Blocks
+
   callers: Map[String, String] = {}
   callers = callers.put(start, start)
   queue = [start]
@@ -1103,15 +1129,15 @@ def search(graph: Graph, walk: Walk, start: String, effect: Effect) -> List[List
     for callee in callees(graph, key)
       next if callers.key?(callee) or cut?(graph, walk, callee, effect, not walk.follow_cold)
 
-      if (
-        effect == Effect.Blocks and
-        (short_takes?(graph, walk, key, callee) or returns_at_once?(graph, walk, key, callee))
-      )
-        next
-      end
+      next if effect == Effect.Blocks and returns_at_once?(graph, walk, key, callee)
 
       callers = callers.put(callee, key)
       if has?(graph, walk.families, callee, effect)
+        found = found.push(path_to(callers, start, callee))
+        return found if not walk.all
+      elsif effect == Effect.Blocks and not defined?(graph, callee) and takes_locks?(graph, key, callee)
+        # A callee the project does not define here whose annotated locks are not all short: the call itself is the
+        # blocking take, as a library take is.
         found = found.push(path_to(callers, start, callee))
         return found if not walk.all
       elsif defined?(graph, callee)
@@ -1121,6 +1147,119 @@ def search(graph: Graph, walk: Walk, start: String, effect: Effect) -> List[List
   end
 
   found
+end
+
+# The Blocks walk of `search`, by mode: a node entered suppressed (the take that reached it was short, or it is the
+# own take of a suppressed helper) and the same node entered unsuppressed are two visits, so whether a helper's own
+# take counts never depends on the order the walk first reached it. At most two modes per node, so the walk ends. The
+# branches offer each edge as `search` did: a suppressed own take is not counted (its defined callee is entered
+# suppressed, an undefined one is dead), a short take enters its defined callee suppressed and an undefined one is
+# dead, a call that returns at once is dead, a callee with the effect counts in either mode, an undefined callee with
+# recorded locks is counted itself, and any other defined callee is entered unsuppressed.
+def search_blocks(graph: Graph, walk: Walk, start: String) -> List[List[String]]
+  start_mode = mode_key(start, false)
+  callers: Map[String, String] = {}
+  callers = callers.put(start_mode, start_mode)
+  queue = [start_mode]
+  found: List[List[String]] = []
+  reported: Set[String] = Set.new([])
+  slots_seen: Set[String] = Set.new([])
+  i = 0
+  while i < queue.size
+    mode = queue[i]
+    i += 1
+    key = mode_node(mode)
+    if walk.empty_slots and not slots_seen.include?(key)
+      slots_seen = slots_seen.add(key)
+      if empty_slot?(graph, key)
+        found = found.push(path_nodes(callers, start_mode, mode))
+        return found if not walk.all
+      end
+    end
+
+    for callee in callees(graph, key)
+      next if cut?(graph, walk, callee, Effect.Blocks, not walk.follow_cold)
+
+      if mode_suppressed?(mode) and own_take?(graph, key, callee)
+        if defined?(graph, callee) and not has?(graph, walk.families, callee, Effect.Blocks)
+          callee_mode = mode_key(callee, true)
+          if not callers.key?(callee_mode)
+            callers = callers.put(callee_mode, mode)
+            queue = queue.push(callee_mode)
+          end
+
+          next
+        end
+
+        next if not defined?(graph, callee)
+      end
+
+      if short_takes?(graph, walk, key, callee)
+        if defined?(graph, callee) and not has?(graph, walk.families, callee, Effect.Blocks)
+          callee_mode = mode_key(callee, true)
+          if not callers.key?(callee_mode)
+            callers = callers.put(callee_mode, mode)
+            queue = queue.push(callee_mode)
+          end
+
+          next
+        end
+
+        next if not defined?(graph, callee)
+      end
+
+      next if returns_at_once?(graph, walk, key, callee)
+
+      if has?(graph, walk.families, callee, Effect.Blocks)
+        if not reported.include?(callee)
+          reported = reported.add(callee)
+          found = found.push(path_nodes(callers, start_mode, mode).push(callee))
+          return found if not walk.all
+        end
+
+        next
+      end
+
+      if not defined?(graph, callee)
+        if takes_locks?(graph, key, callee) and not reported.include?(callee)
+          reported = reported.add(callee)
+          found = found.push(path_nodes(callers, start_mode, mode).push(callee))
+          return found if not walk.all
+        end
+
+        next
+      end
+
+      callee_mode = mode_key(callee, false)
+      if not callers.key?(callee_mode)
+        callers = callers.put(callee_mode, mode)
+        queue = queue.push(callee_mode)
+      end
+    end
+  end
+
+  found
+end
+
+# The mode key of a node: suppressed entries carry an `s|` prefix, the others `u|`, so a callers map over mode keys
+# keeps the two visits of a node apart and `path_to` walks modes to the start.
+def mode_key(node: String, suppressed: Bool) -> String
+  if suppressed
+    "s|#{node}"
+  else
+    "u|#{node}"
+  end
+end
+
+# The node of a mode key.
+def mode_node(mode: String) -> String = mode.slice(2, mode.length - 2)
+
+# Whether a mode key is a suppressed entry.
+def mode_suppressed?(mode: String) -> Bool = mode.start_with?("s|")
+
+# The nodes of the path to a mode, from the start mode.
+def path_nodes(callers: Map[String, String], start_mode: String, last_mode: String) -> List[String]
+  path_to(callers, start_mode, last_mode).map do |mode| mode_node(mode) end
 end
 
 # Whether a function calls through a pointer that the run stores no function in.

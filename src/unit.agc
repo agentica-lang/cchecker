@@ -43,8 +43,11 @@ enum Target
 end
 
 ## A call of `caller`, a function key. A call through a slot has the place of the call, so the path rules find the
-## functions that a call of a pointer under a lock reaches. A call that takes a lock (`Known.TAKES`) has the class of
-## its lock in `lock` (`queue.mu`, or a global), "" when the rules cannot tell. A call of `Known.FLAG_ARGUMENTS` has
+## functions that a call of a pointer under a lock reaches. A call that takes a lock (`Known.TAKES`, or a helper
+## marked CC_ACQUIRES) has the classes of its locks in `locks` (`queue.mu`, or a global; "" for a lock of a known
+## take that the rules cannot tell, and none for another call). `own_take` says the call is where its caller itself
+## takes a lock its plain CC_ACQUIRES names, by the full path of its argument: for a known take that argument, for
+## a call of a helper every lock the helper acquires so forwarded. A call of `Known.FLAG_ARGUMENTS` has
 ## the value of its flags in `flags` when they are a constant, else -1, and `named` says that they name the flag that
 ## makes it return at once as a constant of an enum.
 struct Call
@@ -52,7 +55,8 @@ struct Call
   target: Target
   line: Int = 0
   column: Int = 0
-  lock: String = ""
+  locks: List[String] = []
+  own_take: Bool = false
   flags: Int = -1
   named: Bool = false
 end
@@ -157,7 +161,7 @@ def read_with(decls: JSON.Value, acquires: List[String], releases: List[String],
       "FunctionDecl" ->
         function = function_of(tables, node)
         functions = functions.push(function)
-        found = in_function(tables, function.key, node, found)
+        found = in_function(tables, ctx.callees, function.key, node, found)
         own = paired(ctx, tables, function)
         if function.defined and (Flow.locks?(own, node) or Flow.owns?(own, function.key, node))
           if Ast.size_of(node, MAX_BODY_NODES) > MAX_BODY_NODES
@@ -333,6 +337,8 @@ struct Scope
   locals: Set[String]
   # The bodies of the function, where a flag in a local variable gets its values.
   bodies: List[JSON.Value] = []
+  # What the functions of the unit say about locks, so a call of a helper marked CC_ACQUIRES records its class.
+  callees: Map[String, Flow.Callee] = {}
 end
 
 # What a walk found so far.
@@ -1596,7 +1602,13 @@ def noreturn?(node: JSON.Value) -> Bool
   Ast.children(node).any? do |child| NORETURN_ATTRS.include?(Ast.kind(child)) end or Ast.noreturn_type?(node)
 end
 
-def in_function(tables: Tables, key: String, node: JSON.Value, found: Found) -> Found
+def in_function(
+  tables: Tables,
+  callees: Map[String, Flow.Callee],
+  key: String,
+  node: JSON.Value,
+  found: Found,
+) -> Found
   params: Map[String, Int] = {}
   parameters = Ast.children(node).select do |child| Ast.kind(child) == "ParmVarDecl" end
   for i in 0...parameters.size
@@ -1607,7 +1619,7 @@ def in_function(tables: Tables, key: String, node: JSON.Value, found: Found) -> 
   locals_found = Flow.descendants(bodies).select do |n| Ast.kind(n) == "VarDecl" end
   locals = Set.new(locals_found.map do |n| Ast.text(n, "name") end)
 
-  scope = Scope(caller: key, params: params, locals: locals, bodies: bodies)
+  scope = Scope(caller: key, params: params, locals: locals, bodies: bodies, callees: callees)
   walked = found
   for body in bodies
     walked = walk(tables, scope, body, walked)
@@ -1657,7 +1669,21 @@ def with_call(tables: Tables, scope: Scope, node: JSON.Value, found: Found) -> F
 
     call = Call(caller: scope.caller, target: Target.Direct(key))
     if Known.TAKES.include?(Ast.referenced_name(callee)) and parts.size > 1
-      call = call.with(lock: lock_class(slot_of(tables, scope, parts[1]).unwrap_or("")))
+      klass = lock_class(slot_of(tables, scope, parts[1]).unwrap_or(""))
+      call = call.with(locks: [klass])
+      if implements_take?(tables, scope, parts[1])
+        call = call.with(own_take: true)
+      end
+    end
+
+    if call.locks.all? do |c| c == "" end
+      classes = annotated_lock_classes(tables, scope, key, parts)
+      if not classes.empty?
+        call = call.with(locks: classes)
+        if forwards_all?(tables, scope, key, parts)
+          call = call.with(own_take: true)
+        end
+      end
     end
 
     # The flags of a call that a flag makes return at once, as the place of its argument says.
@@ -1683,6 +1709,185 @@ def with_call(tables: Tables, scope: Scope, node: JSON.Value, found: Found) -> F
       found.with(calls: found.calls.push(call))
     none -> found
   end
+end
+
+# The classes of the locks a call takes by the plain CC_ACQUIRES marks of the callee, each that can be told: the
+# class of the annotation when it has one, else, when the lock is the parameter itself (`*m`, `m[0]`), the class of
+# the field or global passed for it. A lock past its parameter (`i->mu`) with no class tells nothing (the argument
+# is its container, not the lock), and a plain take that yields no class at all adds "" once: the call then takes a
+# lock the rules cannot tell, so it is not short however short its other locks are.
+def annotated_lock_classes(tables: Tables, scope: Scope, key: String, parts: List[JSON.Value]) -> List[String]
+  case scope.callees.get(key)
+    some(callee) ->
+      classes: List[String] = []
+      for lock in callee.locks
+        next if not lock.takes or lock.flag != "" or lock.tries or lock.pair != ""
+
+        if lock.class != ""
+          if not classes.include?(lock.class)
+            classes = classes.push(lock.class)
+          end
+        else
+          klass = ""
+          if lock_path(lock).size == 1
+            at = param_at(lock)
+            if at >= 0 and at + 1 < parts.size
+              klass = lock_class(slot_of(tables, scope, parts[at + 1]).unwrap_or(""))
+            end
+          end
+
+          if klass != "" and not classes.include?(klass)
+            classes = classes.push(klass)
+          end
+
+          if klass == "" and not classes.include?("")
+            classes = classes.push("")
+          end
+        end
+      end
+
+      classes
+    none -> []
+  end
+end
+
+# Whether a known take in the caller is where the caller itself takes a lock a plain CC_ACQUIRES of its own names:
+# the full path of its first argument is the lock's path (`q->mu` is not `q->big`; `*m` is the bare parameter),
+# with the argument's parameter put by place, so the names a prototype and the definition give it may differ.
+def implements_take?(tables: Tables, scope: Scope, argument: JSON.Value) -> Bool
+  case scope.callees.get(scope.caller)
+    some(callee) ->
+      at = root_param_at(scope, argument)
+      return false if at < 0
+
+      path = arg_path(tables, scope, argument)
+      return false if path.empty?
+
+      callee.locks.any? do |lock|
+        plain = lock.takes and lock.flag == "" and not lock.tries and lock.pair == ""
+        plain and at < lock.params.size and lock_path(lock) == [lock.params[at]].concat(path.drop(1))
+      end
+
+    none -> false
+  end
+end
+
+# Whether a call of `key` forwards every lock of its plain CC_ACQUIRES marks to a lock the caller itself takes: for
+# each such lock, the argument passed at its parameter (by place) forwards it, by `forwards_lock?`. A lock that
+# names no parameter, or that the call passes nothing for, is not forwarded. The graph then ANDs this over the calls
+# of each edge, as it does for a known take's `own_take`.
+def forwards_all?(tables: Tables, scope: Scope, key: String, parts: List[JSON.Value]) -> Bool
+  case scope.callees.get(key)
+    some(callee) ->
+      plain = callee.locks.select do |lock| lock.takes and lock.flag == "" and not lock.tries and lock.pair == "" end
+
+      return false if plain.empty?
+
+      plain.all? do |lock|
+        at = param_at(lock)
+        at >= 0 and at + 1 < parts.size and forwards_lock?(tables, scope, lock, parts[at + 1])
+      end
+
+    none -> false
+  end
+end
+
+# Whether the argument passed for a callee's plain lock `lock` forwards a lock the caller itself takes: the callee
+# lock instantiated at the argument (the argument put for its root, its tail kept: `*p->big` at `g` is `g->big`, and
+# `*m` at `&x->mu` is `x->mu`) is a lock path of the caller, with its root put by place as in `implements_take?`.
+# Testing the argument alone would match `*g` for `*p->big` at `g`, although the instantiated lock `g->big` is one
+# the caller never takes.
+def forwards_lock?(tables: Tables, scope: Scope, lock: Flow.Annotated, argument: JSON.Value) -> Bool
+  case scope.callees.get(scope.caller)
+    some(caller) ->
+      at = root_param_at(scope, argument)
+      return false if at < 0
+
+      arg = arg_path(tables, scope, argument)
+      return false if arg.empty?
+
+      path = arg.concat(lock_path(lock).drop(1))
+      caller.locks.any? do |own|
+        plain = own.takes and own.flag == "" and not own.tries and own.pair == ""
+        plain and at < own.params.size and lock_path(own) == [own.params[at]].concat(path.drop(1))
+      end
+
+    none -> false
+  end
+end
+
+# The path of an expression after its root, as a lock text writes it: ["q", "mu"] for `&q->mu`, ["m"] for `m`,
+# ["p", "m[0]"] for `&p->m[0]`; none when the root is no parameter or a member is no field the tables know.
+def arg_path(tables: Tables, scope: Scope, expression: JSON.Value) -> List[String]
+  node = bare(expression)
+  case Ast.kind(node)
+    "DeclRefExpr" ->
+      return [Ast.referenced_name(node)] if Ast.referenced_kind(node) == "ParmVarDecl"
+
+      []
+    "MemberExpr" ->
+      parts = Ast.children(node)
+      return [] if parts.empty?
+
+      base = arg_path(tables, scope, parts.first)
+      slot = tables.field_slots.get(Ast.text(node, "referencedMemberDecl")).unwrap_or("")
+      field = slot.replace("field:", "").split(".").last
+      return [] if base.empty? or field == ""
+
+      base.push(field)
+    "ArraySubscriptExpr" ->
+      parts = Ast.children(node)
+      return [] if parts.size < 2
+
+      base = arg_path(tables, scope, parts.first)
+      return [] if base.empty?
+
+      suffix = "[]"
+      index = bare(parts[1])
+      if Ast.kind(index) == "IntegerLiteral"
+        suffix = "[#{Ast.text(index, "value")}]"
+      end
+
+      base.take(base.size - 1).push(base.last + suffix)
+    _ -> []
+  end
+end
+
+# The place of the parameter an expression starts from; -1 when it starts from no parameter.
+def root_param_at(scope: Scope, expression: JSON.Value) -> Int
+  node = bare(expression)
+  case Ast.kind(node)
+    "DeclRefExpr" ->
+      return scope.params.get(Ast.referenced_name(node)).unwrap_or(-1) if Ast.referenced_kind(node) == "ParmVarDecl"
+
+      -1
+    "MemberExpr" ->
+      parts = Ast.children(node)
+      return -1 if parts.empty?
+
+      root_param_at(scope, parts.first)
+    "ArraySubscriptExpr" ->
+      parts = Ast.children(node)
+      return -1 if parts.empty?
+
+      root_param_at(scope, parts.first)
+    _ -> -1
+  end
+end
+
+# The place of the parameter a lock text starts from, in the names its declaration carried; -1 when it names none.
+def param_at(lock: Flow.Annotated) -> Int
+  root = lock_path(lock).first.split("[").first
+  for i in 0...lock.params.size
+    return i if root != "" and lock.params[i] == root
+  end
+
+  -1
+end
+
+# The path of a lock text after its root: ["m"] for `*m`, ["q", "mu"] for `q->mu`.
+def lock_path(lock: Flow.Annotated) -> List[String]
+  Flow.shown_of(lock.text).replace("*", "").replace("->", ".").split(".")
 end
 
 # The callbacks of a call of libuv that runs them on the loop. A null pointer (`NULL`, 0) is no callback.
