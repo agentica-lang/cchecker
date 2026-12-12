@@ -48,8 +48,10 @@ def run(options: Options) -> Result[Int]
   # Short locks are inferred only from a run of every file of the database (`scope_of` says the same after the run).
   planned = options.files.empty? and options.exclude.empty? and plan.skipped.empty? and plan.ignored.empty?
   collected = try collect_in_scratch(options, config, plan.jobs, scratch, cwd, planned)
+  unknown_targets: List[String] = []
   if not config.off.include?(Known.NONBLOCKING_FLAG)
-    for target in collected.unknown_targets
+    unknown_targets = collected.unknown_targets
+    for target in unknown_targets
       if target == ""
         IO.warn(
           "cchecker: clang printed no target, so the flags of open, recv and send are not read: they count as blocking",
@@ -124,7 +126,9 @@ def run(options: Options) -> Result[Int]
 
   case options.baseline
     some(path) ->
-      return update(path, loaded, scope, findings, collected.errors, options) if options.update_baseline
+      if options.update_baseline
+        return update(path, loaded, scope, findings, collected.errors, unknown_targets, options)
+      end
 
       split = Baseline.split(findings, loaded.entries, scope)
       changes = Baseline.changes(loaded.tools, Tools.versions_of(options, loaded.tools.keys))
@@ -156,7 +160,7 @@ def run(options: Options) -> Result[Int]
             inferred_short_locks: inferred,
             unchecked_files: collected.unchecked,
             folded: gathered.folded,
-            unknown_targets: collected.unknown_targets,
+            unknown_targets: unknown_targets,
           ),
         ),
       )
@@ -178,7 +182,7 @@ def run(options: Options) -> Result[Int]
             inferred_short_locks: inferred,
             unchecked_files: collected.unchecked,
             folded: gathered.folded,
-            unknown_targets: collected.unknown_targets,
+            unknown_targets: unknown_targets,
           ),
         ),
       )
@@ -291,10 +295,23 @@ def update(
   scope: Baseline.Scope,
   findings: List[Finding],
   errors: List[ToolError],
+  unknown_targets: List[String],
   options: Options,
 ) -> Result[Int]
   if not errors.empty?
-    return ok(finish(options, Report.Report(findings: [], baselined: 0, fixed: 0, errors: errors, skipped: 0)))
+    return ok(
+      finish(
+        options,
+        Report.Report(
+          findings: [],
+          baselined: 0,
+          fixed: 0,
+          errors: errors,
+          skipped: 0,
+          unknown_targets: unknown_targets,
+        ),
+      ),
+    )
   end
 
   # An unused suppression is fixed by editing its comment, never accepted: the baseline could not tell when it goes.

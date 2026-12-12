@@ -18,7 +18,8 @@ import {Suppressed} from "suppressions"
 ## the compile database that were not run because they repeat a file with the same flags (see `Commands.fold`).
 ## `inferred_short_locks` are the classes of the locks that the rules found short by their critical sections, or none
 ## when that inference is off (then `--json` leaves the key out). `unknown_targets` are the targets whose flags the
-## rules do not know, of the units that call one with a constant flag.
+## rules do not know, of the units that call one with a constant flag; `""` is one of them when clang printed no
+## target.
 struct Report
   findings: List[Finding]
   baselined: Int
@@ -40,8 +41,8 @@ struct Report
   unknown_targets: List[String] = []
 end
 
-## Returns the report for people: one line for each finding, a summary line, then one line for each stale entry of
-## the baseline and, when they fail the run, how to drop them.
+## Returns the report for people: one line for each finding, a summary line, a line counting the findings by code,
+## then one line for each stale entry of the baseline and, when they fail the run, how to drop them.
 def text(report: Report) -> String
   lines = report.findings.map do |f| "#{f.file}:#{f.line}:#{f.column} #{f.code} #{f.message}#{path_text(f)}" end
   lines = lines.push(summary(report))
