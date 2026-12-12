@@ -633,6 +633,39 @@ Feature: Locks on every path
       "line":3,
       """
 
+  Scenario: A lock taken three times and released twice still owes a release, and a balanced twin passes
+    The count clamps at two and the lock is clamped, so a path that ends with the count at zero and the lock
+    clamped is a lock not released, like a pair not restored.
+
+    Given the C file "thrice.c" holds:
+      """
+      #include <pthread.h>
+      struct queue { pthread_mutex_t mu; int n; };
+      void short_lock(struct queue *q) {
+        pthread_mutex_lock(&q->mu);
+        pthread_mutex_lock(&q->mu);
+        pthread_mutex_lock(&q->mu);
+        pthread_mutex_unlock(&q->mu);
+        pthread_mutex_unlock(&q->mu);
+      }
+      void balanced_lock(struct queue *q) {
+        pthread_mutex_lock(&q->mu);
+        pthread_mutex_lock(&q->mu);
+        pthread_mutex_unlock(&q->mu);
+        pthread_mutex_unlock(&q->mu);
+      }
+      """
+    When I run cchecker with "--tools rules --json $DIR/thrice.c"
+    Then the exit code is 1
+    And the output includes:
+      """
+      {"code":"CC-PATH-LOCK-NOT-RELEASED","tool":"rules","file":"$DIR/thrice.c","line":3,"column":6,
+      """
+    And the output does not include:
+      """
+      "line":10,
+      """
+
   Scenario: Conditions that are not read again leave the state, so 20 independent ones stay in few states
     The conditions of a function that it tests twice are kept in the state of a path. One that no later test reads is
     dropped, so the two histories of a flag (taken and released, or neither) are one state after its last test, not
