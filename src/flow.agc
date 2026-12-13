@@ -143,6 +143,7 @@ enum Event
   Call(Site)
   Branch(Fact)
   Writes(List[String])
+  Passed(List[String])
   Note(Mark)
   Exit(Mark)
   Uses(Use)
@@ -3031,7 +3032,7 @@ def after_arguments(called: Built, args: List[JSON.Value], outputs: List[Int]) -
 
   return called if roots.empty?
 
-  add(called.b, Event.Writes(roots.uniq), called.exits)
+  add(called.b, Event.Passed(roots.uniq), called.exits)
 end
 
 def passed_root(keys: Map[String, String], arg: JSON.Value) -> String
@@ -3149,7 +3150,8 @@ def call(b: Builder, node: JSON.Value, preds: List[Int], tried: Bool) -> Built
   called = flagged_call(built.b, site, args, built.exits)
   return Built(b: called.b, exits: []) if site.stops
 
-  called = after_arguments(called, args, flag_places(b.ctx, name, true))
+  outputs = flag_places(b.ctx, name, true).concat(flag_places(b.ctx, name, false))
+  called = after_arguments(called, args, outputs)
   return cleared(called.b, clearing, node, called.exits) if not clearing.empty?
 
   called
@@ -3919,7 +3921,7 @@ def kept_result(b: Builder, key: String, tried: Tried, preds: List[Int]) -> Buil
   site = taking_site(written.b, tried.call)
   worked = add(written.b, Event.Branch(fact), written.exits)
   taken = add(worked.b, Event.Call(site), worked.exits)
-  tested = Known.TAKES.include?(callee_name(tried.call)) or not b.guarded.include?(key)
+  tested = Known.TAKES.include?(callee_name(tried.call))
   other = fact.with(value: not tried.zero_is_true, quiet: false, word: "fails", if_tested: tested, failed: site.takes)
   failed = add(taken.b, Event.Branch(other), written.exits)
   errors = b.numbers.get(key, Set.new([]))

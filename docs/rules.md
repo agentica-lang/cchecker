@@ -187,7 +187,7 @@ goes the same way (`if (r != 0)`, `if (!r)`, `if (r == EBUSY)`, `switch (r)`, a
 copy set once). A comparison with a single nonzero error code works in either
 order. For example, `EBUSY != r` takes the success path and `r == EBUSY` takes
 the failure path. This assumes the tested error is the only possible failure.
-A trylock whose result is discarded or kept without a test counts as a take,
+A discarded trylock result counts as a take on every path, unlike a stored result,
 so a path that leaves it held gets `CC-PATH-LOCK-NOT-RELEASED`.
 A new value of the variable forgets the result. A path that
 releases the lock where the call failed starts at the call (`6:11 fails`). The
@@ -209,7 +209,9 @@ anywhere in the function (`int *p = &locked;`), a `volatile` one and a `static` 
 have a known value, and a write through a pointer (`*p = 1`) forgets what their
 tests told. A write to a variable of the condition, a write through a pointer,
 or a call given the variable, its address or a pointer assigned that address
-forgets its value. This is conservative even for arguments passed by value.
+forgets its value, unless the variable is the flag of a `CC_RELEASES_IF`, which
+the call only reads. This is conservative even for arguments passed by value
+to any other call.
 Conditions are kept by variable, so `work(q)` and `work(&q->ready)` both forget
 a test of `q->ready`. To keep the original value across the call, copy the field
 to a local and test that local. A local that shadows another is a variable of
