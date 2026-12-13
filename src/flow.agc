@@ -802,6 +802,7 @@ end
 struct Tried
   call: JSON.Value
   zero_is_true: Bool
+  constant: Bool = false
 end
 
 # What a comparison with 0 (`zero_compared`) or another whole number (`number`) compares, and whether it is `==`.
@@ -3814,7 +3815,17 @@ def tried_call(b: Builder, node: JSON.Value) -> Optional[Tried]
 
   case result_compared(bare)
     some(compared) ->
-      tried_call(b, compared.operand).map do |tried| tried.with(zero_is_true: tried.zero_is_true != compared.equal) end
+      tried_call(b, compared.operand).map do |tried|
+        # Only the raw call can return an errno. A prior ! or comparison produces 0 or 1.
+        result = tried.with(zero_is_true: tried.zero_is_true != compared.equal)
+        raw = Ast.kind(see_through(compared.operand)) == "CallExpr"
+        if not raw and compared.number != "0" and compared.number != "1"
+          result = tried.with(zero_is_true: compared.equal, constant: true)
+        end
+
+        result
+      end
+
     none -> none
   end
 end
@@ -3848,6 +3859,13 @@ end
 def trial(b: Builder, tried: Tried, preds: List[Int]) -> Split
   called = call(b, tried.call, preds, true)
   taken = add(called.b, Event.Call(taking_site(called.b, tried.call)), called.exits)
+  if tried.constant
+    both = taken.exits.concat(called.exits)
+    return Split(b: taken.b, yes: both, no: []) if tried.zero_is_true
+
+    return Split(b: taken.b, yes: [], no: both)
+  end
+
   return Split(b: taken.b, yes: taken.exits, no: called.exits) if tried.zero_is_true
 
   Split(b: taken.b, yes: called.exits, no: taken.exits)
@@ -3922,10 +3940,11 @@ def kept_result(b: Builder, key: String, tried: Tried, preds: List[Int]) -> Buil
   worked = add(written.b, Event.Branch(fact), written.exits)
   taken = add(worked.b, Event.Call(site), worked.exits)
   tested = Known.TAKES.include?(callee_name(tried.call))
-  other = fact.with(value: not tried.zero_is_true, quiet: false, word: "fails", if_tested: tested, failed: site.takes)
+  failure = tried.zero_is_true == tried.constant
+  other = fact.with(value: failure, quiet: false, word: "fails", if_tested: tested, failed: site.takes)
   failed = add(taken.b, Event.Branch(other), written.exits)
   errors = b.numbers.get(key, Set.new([]))
-  if not tried.zero_is_true and errors.size == 1
+  if failure and not tried.constant and errors.size == 1
     busy = fact.with(text: "#{key} == #{errors.to_a.first}", value: true, single: true)
     failed = add(failed.b, Event.Branch(busy), failed.exits)
   end
