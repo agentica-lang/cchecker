@@ -4129,7 +4129,11 @@ def number_written(
   return written if not exact
 
   for n in b.numbers.get(key, Set.new([]))
-    equal = fact.with(text: "#{key} == #{n}", value: number == n)
+    # A true equality is a fact the oracle can follow; a false one ("r == 11" after `r = 1`) would prune
+    # a path the oracle's nonzero abstraction keeps, so only the true side is written.
+    next if number != n
+
+    equal = fact.with(text: "#{key} == #{n}", value: true)
     written = add(written.b, Event.Branch(equal), written.exits)
   end
 
