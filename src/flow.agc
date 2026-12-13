@@ -3686,7 +3686,7 @@ def fact_of(b: Builder, bare: JSON.Value) -> Fact
 
   case compared_with(bare, false)
     some(compared) ->
-      source = copied(b, compared.operand)
+      source = copied(b, compared.operand, true)
       operand = written_text(b, source, false, keys, 0)
       equal = "#{operand} == #{compared.number}"
       if operand != "" and compared.equal
@@ -3730,13 +3730,15 @@ end
 # The variable that a test reads: for a local set once to another local set once (`int busy = r;`), that one, so a
 # test of the copy is one of the result it copies; the node itself for anything else, and for a copy of a local whose
 # value can change behind the code, or into one (`Builder.opaque`: `static`, `volatile`, its address taken).
-def copied(b: Builder, node: JSON.Value) -> JSON.Value
+def copied(b: Builder, node: JSON.Value, numeric: Bool = false) -> JSON.Value
   bare = see_through(node)
   return node if Ast.kind(bare) != "DeclRefExpr"
 
   keys = b.owners.places.keys
   case b.aliases.get(Ast.referenced_name(bare))
     some(value) ->
+      return node if not preserves_guard?(value, numeric)
+
       source = see_through(value)
       return node if Ast.kind(source) != "DeclRefExpr" or not b.aliases.key?(Ast.referenced_name(source))
 
@@ -3745,6 +3747,21 @@ def copied(b: Builder, node: JSON.Value) -> JSON.Value
       source
     none -> node
   end
+end
+
+# A conversion to bool preserves truth but not an errno. Narrowing can lose even truth.
+def preserves_guard?(value: JSON.Value, numeric: Bool) -> Bool
+  node = value
+  while SEE_THROUGH.include?(Ast.kind(node)) and not Ast.children(node).empty?
+    cast = Ast.text(node, "castKind")
+    if cast != "" and cast != "NoOp" and cast != "LValueToRValue"
+      return false if numeric or not cast.end_with?("ToBoolean")
+    end
+
+    node = Ast.children(node).first
+  end
+
+  true
 end
 
 # A comparison with 0 (`x == 0`, `0 != x`, `p == NULL`): what it compares, and whether it is `==`.
@@ -3968,6 +3985,9 @@ end
 # After the write of a local variable (`key`) with a constant (`locked = 1`, `bool taken = false`), the value of the
 # variable as a fact of its own, when a test of it guards a lock (`guarded_of`); any other write gives none.
 def constant_written(b: Builder, key: String, value: JSON.Value, preds: List[Int]) -> Built
+  return Built(b: b, exits: preds) if not keeps?(b, key) or not b.guarded.include?(key)
+  return Built(b: b, exits: preds) if not preserves_guard?(value, false)
+
   bare = see_through(value)
   flag = bool_of(bare)
   number = ""
@@ -3982,8 +4002,6 @@ def constant_written(b: Builder, key: String, value: JSON.Value, preds: List[Int
     number = "#{Ast.number(bare, "value")}"
   end
 
-  return Built(b: b, exits: preds) if not keeps?(b, key) or not b.guarded.include?(key)
-
   if number == ""
     source = guard_source(b.owners.places.keys, bare)
     return Built(b: b, exits: preds) if source == key or not keeps?(b, source)
@@ -3993,6 +4011,10 @@ def constant_written(b: Builder, key: String, value: JSON.Value, preds: List[Int
     yes = number_written(split.b, key, "1", Ast.start_of(value), split.yes, exact)
     no = number_written(yes.b, key, "0", Ast.start_of(value), split.no)
     return Built(b: no.b, exits: yes.exits.concat(no.exits))
+  end
+
+  if number != "0" and not preserves_guard?(value, true)
+    number = "1"
   end
 
   number_written(b, key, number, Ast.start_of(value), preds)
