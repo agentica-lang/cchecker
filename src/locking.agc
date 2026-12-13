@@ -755,6 +755,7 @@ def stepped(walker: Walker, event: Event, item: Item) -> Moved
       facts = state.facts.put(fact.text, fact.value)
       Moved.Went(item.with(state: state.with(facts: facts), path: path))
     Event.Writes(names) -> Moved.Went(item.with(state: state.with(facts: forgotten(state.facts, roots, names))))
+    Event.Passed(names) -> Moved.Went(item.with(state: state.with(facts: forgotten(state.facts, roots, names))))
     Event.Note(mark) -> Moved.Went(item.with(path: item.path.push(marked(mark))))
     Event.Exit(mark) -> Moved.Ended(item.path.push(marked(mark)))
     _ -> Moved.Went(item)

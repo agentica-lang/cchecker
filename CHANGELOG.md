@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Lock checks count a discarded trylock result as an acquisition, preserve failure paths for stored results, and no longer assume that ruling out one error proves success. They track more conditional lock calls and preserve scalar guards passed by value while forgetting guards a call can change through a pointer.
+
 - CI runs on Agentica 0.35.0; the baseline file is written to a temporary file and swapped in with `Path.replace`.
 
 - A call of a helper marked `CC_ACQUIRES(...)` counts as a take of that lock's class: `[assume] short_locks` can name a class taken only through such a helper, and the short rule judges the call by that class.

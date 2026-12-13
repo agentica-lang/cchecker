@@ -143,6 +143,7 @@ enum Event
   Call(Site)
   Branch(Fact)
   Writes(List[String])
+  Passed(List[String])
   Note(Mark)
   Exit(Mark)
   Uses(Use)
@@ -310,7 +311,9 @@ def body_of(ctx: Context, key: String, node: JSON.Value) -> Body
     gotos: [],
     owners: owners,
     opaque: opaque_of(owners.places.keys, all, flag_addresses(ctx, all)),
-    guarded: guarded_of(ctx, owners.places.keys, all),
+    guarded: guarded_of(ctx, owners.places.keys, all, owners.writes),
+    addresses: addresses_of(owners.places.keys, owners.writes),
+    numbers: compared_numbers(owners.places.keys, all),
   )
 
   built = Built(b: start, exits: [0])
@@ -607,7 +610,9 @@ CHOICES = Set.new(["ConditionalOperator", "BinaryConditionalOperator", "StmtExpr
 ASSIGNMENTS = Set.new(["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="])
 
 # The statements with a condition, and the place of the condition among their children (`guarded_of`).
-GUARDS: Map[String, Int] = {"IfStmt": 0, "WhileStmt": 0, "DoStmt": 1, "ForStmt": 2, "SwitchStmt": 0}
+GUARDS: Map[String, Int] = {
+  "IfStmt": 0, "WhileStmt": 0, "DoStmt": 1, "ForStmt": 2, "SwitchStmt": 0, "ConditionalOperator": 0,
+}
 
 # The statements that leave the statement around them.
 WAYS_OUT = Set.new(["ReturnStmt", "GotoStmt", "IndirectGotoStmt", "BreakStmt", "ContinueStmt"])
@@ -701,6 +706,8 @@ struct Builder
   # (`guarded_of`): only those get a fact from a constant written to them.
   opaque: Set[String]
   guarded: Set[String]
+  numbers: Map[String, Set[String]]
+  addresses: Map[String, List[String]]
 end
 
 # The places of a function that keep an owned pointer stored in them: its parameters and local variables (`locals`),
@@ -746,6 +753,7 @@ end
 struct Owners
   params: List[String]
   places: Places
+  writes: List[Written]
   names: Set[String]
   marked: Set[String]
   kept: Set[String]
@@ -794,6 +802,9 @@ end
 struct Tried
   call: JSON.Value
   zero_is_true: Bool
+  constant: Bool = false
+  failure_either: Bool = false
+  unknown: Bool = false
 end
 
 # What a comparison with 0 (`zero_compared`) or another whole number (`number`) compares, and whether it is `==`.
@@ -874,6 +885,7 @@ def owners_of(ctx: Context, key: String, node: JSON.Value) -> Owners
   Owners(
     params: params,
     places: places,
+    writes: written,
     names: names,
     marked: marked,
     kept: kept_calls(ctx, all, places),
@@ -1556,12 +1568,25 @@ end
 # that takes or releases a lock, or a way out (`return`, `goto`, `break`, `continue`): only such a test can change
 # what a path does with a lock, so only its variables get a fact from a constant written to them. The `else if` of an
 # `if` is a statement of its own. The flag passed to a CC_RELEASES_IF is such a test too.
-def guarded_of(ctx: Context, keys: Map[String, String], nodes: List[JSON.Value]) -> Set[String]
+def guarded_of(ctx: Context, keys: Map[String, String], nodes: List[JSON.Value], writes: List[Written]) -> Set[String]
   found: Set[String] = Set.new([])
   for node in nodes
     at = GUARDS.get(Ast.kind(node), -1)
+    if Ast.kind(node) == "BinaryOperator" and Ast.text(node, "opcode") == "&&"
+      at = 0
+    end
+
     if at >= 0
       parts = Ast.children(node)
+      if Ast.kind(node) == "ConditionalOperator" or Ast.kind(node) == "BinaryOperator"
+        source = guard_source(keys, parts.first)
+        if source != "" and parts.drop(1).any? do |part| locks?(ctx, part) end
+          found = found.add(source)
+        end
+
+        next
+      end
+
       inside = parts
       if Ast.kind(node) == "IfStmt" and parts.size > 2 and Ast.kind(parts[2]) == "IfStmt"
         inside = parts.take(2)
@@ -1578,6 +1603,60 @@ def guarded_of(ctx: Context, keys: Map[String, String], nodes: List[JSON.Value])
           found = found.union(Set.new(roots_of(keys, args[i])))
         end
       end
+    end
+  end
+
+  sources: Map[String, List[String]] = {}
+  for write in writes
+    source = guard_source(keys, write.value)
+    if source != ""
+      sources = sources.put(write.name, sources.get(write.name, []).push(source))
+    end
+  end
+
+  pending = found.to_a
+  at = 0
+  while at < pending.size
+    key = pending[at]
+    at += 1
+    for source in sources.get(key, [])
+      if not found.include?(source)
+        found = found.add(source)
+        pending = pending.push(source)
+      end
+    end
+  end
+
+  found
+end
+
+def guard_source(keys: Map[String, String], value: JSON.Value) -> String
+  bare = see_through(value)
+  if Ast.kind(bare) == "BinaryOperator"
+    compared = result_compared(bare)
+    return "" if compared.none?
+
+    bare = see_through(compared.unwrap!.operand)
+  end
+
+  return "" if Ast.kind(bare) != "DeclRefExpr"
+
+  variable_key(keys, bare)
+end
+
+def compared_numbers(keys: Map[String, String], nodes: List[JSON.Value]) -> Map[String, Set[String]]
+  found: Map[String, Set[String]] = {}
+  for node in nodes
+    next if Ast.kind(node) != "BinaryOperator"
+
+    case compared_with(node, false)
+      some(test) ->
+        key = variable_key(keys, test.operand)
+        if key != ""
+          found = found.put(key, found.get(key, Set.new([])).add(test.number))
+        end
+
+      none -> next
     end
   end
 
@@ -1919,7 +1998,7 @@ def switch_statement(b: Builder, node: JSON.Value, preds: List[Int]) -> Built
   value = flushed(evaluated.b, parts[0], evaluated.exits)
   head = add(value.b, Event.Join, value.exits)
   keys = head.b.owners.places.keys
-  source = copied(head.b, parts[0])
+  source = copied(head.b, parts[0], true)
   text = written_text(head.b, source, false, keys, 0)
   subject: Optional[Fact] = none
   if text != ""
@@ -2176,7 +2255,7 @@ def declaration(b: Builder, node: JSON.Value, preds: List[Int]) -> Built
   elsif not fields.empty? and values.size == 1 and Ast.kind(see_through(values.first)) == "InitListExpr"
     initialized = initializer(b, key, see_through(values.first), preds)
     written = add(initialized.b, Event.Writes([key]), initialized.exits)
-  elsif values.size == 1 and keeps?(b, key) and tried_call(b, values.first).some?
+  elsif values.size == 1 and follows_result?(b, key) and tried_call(b, values.first).some?
     written = kept_result(b, key, tried_call(b, values.first).unwrap!, preds)
   else
     built = in_order(b, values, preds)
@@ -2320,7 +2399,14 @@ def expression(b: Builder, node: JSON.Value, preds: List[Int]) -> Built
       in_order(b, Ast.children(node), preds)
     "BinaryOperator" ->
       opcode = Ast.text(node, "opcode")
-      if opcode == "&&" or opcode == "||"
+      if opcode == "&&"
+        parts = Ast.children(node)
+        split = condition(b, parts.first, preds)
+        right = expression(split.b, parts.last, split.yes)
+        return Built(b: right.b, exits: split.no.concat(right.exits))
+      end
+
+      if opcode == "||"
         split = condition(b, node, preds)
         return Built(b: split.b, exits: split.yes.concat(split.no))
       end
@@ -2919,6 +3005,56 @@ def pointer_type?(node: JSON.Value) -> Bool
   [Ast.text(type, "qualType"), Ast.text(type, "desugaredQualType")].any? do |text| unqualified(text).end_with?("*") end
 end
 
+def addresses_of(keys: Map[String, String], writes: List[Written]) -> Map[String, List[String]]
+  found: Map[String, List[String]] = {}
+  for write in writes
+    if address?(write.value)
+      root = passed_root(keys, write.value)
+      if root != ""
+        found = found.put(write.name, found.get(write.name, []).push(root))
+      end
+    end
+  end
+
+  found
+end
+
+def after_arguments(called: Built, args: List[JSON.Value], outputs: List[Int]) -> Built
+  roots: List[String] = []
+  for i in 0...args.size
+    # Only an argument the call can write through: an address, or a pointer it may follow. A value
+    # passed as it is cannot change its variable, so a test of that variable still holds after the call.
+    if not outputs.include?(i) and (address?(args[i]) or pointer_type?(args[i]))
+      root = passed_root(called.b.owners.places.keys, args[i])
+      if root != ""
+        roots = roots.push(root)
+        if Ast.kind(see_through(args[i])) == "DeclRefExpr"
+          roots = roots.concat(called.b.addresses.get(root, []))
+        end
+      end
+    end
+  end
+
+  return called if roots.empty?
+
+  add(called.b, Event.Passed(roots.uniq), called.exits)
+end
+
+def passed_root(keys: Map[String, String], arg: JSON.Value) -> String
+  bare = see_through(arg)
+  target = bare
+  if address?(bare)
+    target = see_through(Ast.children(bare).first)
+  end
+
+  root = storage_root(keys, target)
+  if root == "" and Ast.kind(target) == "MemberExpr"
+    root = target_root(keys, target)
+  end
+
+  root
+end
+
 # A call: its arguments in order, then the call. A call that never comes back ends the path. `tried` leaves out the
 # lock that a call of `Known.TRIES` takes: the condition around it takes it on the branch where it worked.
 def call(b: Builder, node: JSON.Value, preds: List[Int], tried: Bool) -> Built
@@ -2947,7 +3083,7 @@ def call(b: Builder, node: JSON.Value, preds: List[Int], tried: Bool) -> Built
     through = add(pointer.b, Event.Call(site), pointer.exits)
     return Built(b: through.b, exits: []) if site.stops
 
-    return through
+    return after_arguments(through, args, [])
   end
 
   # A pointer that the call frees or takes is not read by it, nor one whose address it gets to hand an owned pointer
@@ -3001,6 +3137,9 @@ def call(b: Builder, node: JSON.Value, preds: List[Int], tried: Bool) -> Built
 
   if tried
     site = site.with(takes: [])
+  elsif try_call?(b, node) and not Known.TAKES.include?(name)
+    attempt = taking_site(b, node)
+    site = site.with(takes: site.takes.concat(attempt.takes), tried: attempt.tried)
   end
 
   if b.ctx.owning.returns.include?(site.key) and not b.owners.kept.include?(Ast.text(node, "id"))
@@ -3016,6 +3155,8 @@ def call(b: Builder, node: JSON.Value, preds: List[Int], tried: Bool) -> Built
   called = flagged_call(built.b, site, args, built.exits)
   return Built(b: called.b, exits: []) if site.stops
 
+  outputs = flag_places(b.ctx, name, true).concat(flag_places(b.ctx, name, false))
+  called = after_arguments(called, args, outputs)
   return cleared(called.b, clearing, node, called.exits) if not clearing.empty?
 
   called
@@ -3427,9 +3568,18 @@ def condition(b: Builder, node: JSON.Value, preds: List[Int]) -> Split
   end
 
   # `(r = pthread_mutex_trylock(&m)) != 0`: the result kept in `r`, then the test of `r`.
-  compared = zero_compared(bare)
+  compared = result_compared(bare)
   if compared.some? and kept_trial(b, compared.unwrap!.operand).some?
     inner = condition(b, compared.unwrap!.operand, preds)
+    if compared.unwrap!.number == "" or not preserves_guard?(compared.unwrap!.operand, false)
+      both = inner.no.concat(inner.yes)
+      return Split(b: inner.b, yes: both, no: both)
+    end
+
+    if compared.unwrap!.number != "0" and preserves_guard?(compared.unwrap!.operand, true)
+      inner = inner.with(no: inner.no.concat(inner.yes))
+    end
+
     return Split(b: inner.b, yes: inner.no, no: inner.yes) if compared.unwrap!.equal
 
     return inner
@@ -3441,9 +3591,9 @@ def condition(b: Builder, node: JSON.Value, preds: List[Int]) -> Split
     return condition(kept.b, parts.first, kept.exits)
   end
 
-  case tried_call(b, bare)
+  case tried_call(b, node)
     some(tried) -> trial(b, tried, preds)
-    none -> branch(b, bare, preds)
+    none -> branch(b, node, preds)
   end
 end
 
@@ -3452,10 +3602,10 @@ end
 def operands_of(node: JSON.Value, opcode: String) -> List[JSON.Value]
   rights: List[JSON.Value] = []
   current = node
-  while Ast.kind(current) == "BinaryOperator" and Ast.text(current, "opcode") == opcode
-    parts = Ast.children(current)
+  while Ast.kind(see_through(current)) == "BinaryOperator" and Ast.text(see_through(current), "opcode") == opcode
+    parts = Ast.children(see_through(current))
     rights = rights.push(parts[1])
-    current = see_through(parts[0])
+    current = parts[0]
   end
 
   [current].concat(rights.reverse)
@@ -3485,8 +3635,9 @@ end
 
 # A condition of any other form: its calls, then a node for each of its values. A test against 0 is a fact of what it
 # compares (`Fact`).
-def branch(b: Builder, bare: JSON.Value, preds: List[Int]) -> Split
-  value = expression(b, bare, preds)
+def branch(b: Builder, bare: JSON.Value, preds: List[Int]) -> Split = branch_facts(expression(b, bare, preds), bare)
+
+def branch_facts(value: Built, bare: JSON.Value) -> Split
   keys = value.b.owners.places.keys
   fact = fact_of(value.b, bare)
   yes_fact = fact
@@ -3541,7 +3692,7 @@ def fact_of(b: Builder, bare: JSON.Value) -> Fact
 
   case compared_with(bare, false)
     some(compared) ->
-      source = copied(b, compared.operand)
+      source = copied(b, compared.operand, true)
       operand = written_text(b, source, false, keys, 0)
       equal = "#{operand} == #{compared.number}"
       if operand != "" and compared.equal
@@ -3585,13 +3736,17 @@ end
 # The variable that a test reads: for a local set once to another local set once (`int busy = r;`), that one, so a
 # test of the copy is one of the result it copies; the node itself for anything else, and for a copy of a local whose
 # value can change behind the code, or into one (`Builder.opaque`: `static`, `volatile`, its address taken).
-def copied(b: Builder, node: JSON.Value) -> JSON.Value
+def copied(b: Builder, node: JSON.Value, numeric: Bool = false) -> JSON.Value
+  return JSON.from("") if not preserves_guard?(node, numeric)
+
   bare = see_through(node)
   return node if Ast.kind(bare) != "DeclRefExpr"
 
   keys = b.owners.places.keys
   case b.aliases.get(Ast.referenced_name(bare))
     some(value) ->
+      return node if not preserves_guard?(value, numeric)
+
       source = see_through(value)
       return node if Ast.kind(source) != "DeclRefExpr" or not b.aliases.key?(Ast.referenced_name(source))
 
@@ -3602,11 +3757,44 @@ def copied(b: Builder, node: JSON.Value) -> JSON.Value
   end
 end
 
+# A conversion to bool preserves truth but not an errno. Narrowing can lose even truth.
+def preserves_guard?(value: JSON.Value, numeric: Bool) -> Bool
+  node = value
+  while SEE_THROUGH.include?(Ast.kind(node)) and not Ast.children(node).empty?
+    cast = Ast.text(node, "castKind")
+    child = Ast.children(node).first
+    if cast == "IntegralCast"
+      # Signed widening preserves the value for both explicit casts and implicit conversions.
+      target = Ast.text(JSON.get(node, "type").unwrap_or(JSON.from("")), "qualType")
+      source = Ast.text(JSON.get(child, "type").unwrap_or(JSON.from("")), "qualType")
+      if (
+        (
+          target == "int" and
+          Ast.kind(node) == "ImplicitCastExpr" and
+          ["_Bool", "bool", "unsigned char", "signed char", "char", "short", "unsigned short"].include?(source)
+        ) or
+        (["long", "long long"].include?(target) and ["signed char", "short", "int", "long"].include?(source))
+      )
+        node = child
+        next
+      end
+    end
+
+    if cast != "" and cast != "NoOp" and cast != "LValueToRValue"
+      return false if numeric or not cast.end_with?("ToBoolean")
+    end
+
+    node = Ast.children(node).first
+  end
+
+  true
+end
+
 # A comparison with 0 (`x == 0`, `0 != x`, `p == NULL`): what it compares, and whether it is `==`.
 def zero_compared(node: JSON.Value) -> Optional[Compared] = compared_with(node, true)
 
 # A comparison with 0 (`zero`) or with a whole number other than 0 (`r == EBUSY`).
-def compared_with(node: JSON.Value, zero: Bool) -> Optional[Compared]
+def compared_with(node: JSON.Value, zero: Bool, allow_unknown: Bool = false) -> Optional[Compared]
   bare = see_through(node)
   opcode = Ast.text(bare, "opcode")
   parts = Ast.children(bare)
@@ -3623,6 +3811,16 @@ def compared_with(node: JSON.Value, zero: Bool) -> Optional[Compared]
       end
     elsif Ast.kind(number) == "IntegerLiteral"
       value = Ast.text(number, "value")
+    end
+
+    if value != "" and not preserves_guard?(pair[1], true)
+      if not preserves_guard?(pair[1], false)
+        return none if not allow_unknown
+
+        return some(Compared(operand: pair[0], equal: opcode == "=="))
+      elsif value != "0"
+        value = "1"
+      end
     end
 
     if value != "" and ((zero and value == "0") or (not zero and value != "0"))
@@ -3669,17 +3867,40 @@ end
 # `call == 0`).
 def tried_call(b: Builder, node: JSON.Value) -> Optional[Tried]
   bare = see_through(node)
-  return some(Tried(call: bare, zero_is_true: false)) if try_call?(b, bare)
+  if try_call?(b, bare)
+    return some(Tried(call: bare, zero_is_true: false, failure_either: not preserves_guard?(node, false)))
+  end
 
   if Ast.kind(bare) == "UnaryOperator" and Ast.text(bare, "opcode") == "!"
     return tried_call(b, Ast.children(bare).first).map do |tried| tried.with(zero_is_true: not tried.zero_is_true) end
   end
 
-  case zero_compared(bare)
+  case result_compared(bare)
     some(compared) ->
-      tried_call(b, compared.operand).map do |tried| tried.with(zero_is_true: tried.zero_is_true != compared.equal) end
+      tried_call(b, compared.operand).map do |tried|
+        # Only the raw call can return an errno. A prior ! or comparison produces 0 or 1.
+        result = tried.with(zero_is_true: tried.zero_is_true != compared.equal)
+        raw = Ast.kind(see_through(compared.operand)) == "CallExpr"
+        if compared.number == ""
+          result = tried.with(unknown: true)
+        elsif raw and (preserves_guard?(compared.operand, true) or tried.failure_either)
+          result = result.with(failure_either: tried.failure_either or compared.number != "0")
+        elsif compared.number != "0" and compared.number != "1"
+          result = tried.with(zero_is_true: compared.equal, constant: true, failure_either: false)
+        end
+
+        result
+      end
+
     none -> none
   end
+end
+
+def result_compared(node: JSON.Value) -> Optional[Compared]
+  zero = zero_compared(node)
+  return zero if zero.some?
+
+  compared_with(node, false, true).map do |test| test.with(equal: not test.equal) end
 end
 
 def try_call?(b: Builder, node: JSON.Value) -> Bool
@@ -3704,9 +3925,22 @@ end
 def trial(b: Builder, tried: Tried, preds: List[Int]) -> Split
   called = call(b, tried.call, preds, true)
   taken = add(called.b, Event.Call(taking_site(called.b, tried.call)), called.exits)
-  return Split(b: taken.b, yes: taken.exits, no: called.exits) if tried.zero_is_true
+  if tried.constant or tried.unknown
+    both = taken.exits.concat(called.exits)
+    return Split(b: taken.b, yes: both, no: both) if tried.unknown
+    return Split(b: taken.b, yes: both, no: []) if tried.zero_is_true
 
-  Split(b: taken.b, yes: called.exits, no: taken.exits)
+    return Split(b: taken.b, yes: [], no: both)
+  end
+
+  success_side = taken.exits
+  if tried.failure_either
+    success_side = success_side.concat(called.exits)
+  end
+
+  return Split(b: taken.b, yes: success_side, no: called.exits) if tried.zero_is_true
+
+  Split(b: taken.b, yes: called.exits, no: success_side)
 end
 
 # The take of the lock of a call of `Known.TRIES`, or of the locks of a CC_TRIES, where it gave 0. A CC_TRIES never
@@ -3736,9 +3970,13 @@ def kept_trial(b: Builder, node: JSON.Value) -> Optional[Tried]
   return none if Ast.kind(see_through(parts[0])) != "DeclRefExpr"
 
   key = variable_key(b.owners.places.keys, parts[0])
-  return none if not keeps?(b, key)
+  return none if not follows_result?(b, key)
 
   tried_call(b, parts[1])
+end
+
+def follows_result?(b: Builder, key: String) -> Bool
+  keeps?(b, key) or (b.opaque.include?(key) and b.guarded.include?(key))
 end
 
 # Whether a write of the local `key` can give it a value that a path knows: not one that owns, nor one whose value the
@@ -3754,6 +3992,11 @@ end
 def kept_result(b: Builder, key: String, tried: Tried, preds: List[Int]) -> Built
   called = call(b, tried.call, preds, true)
   written = add(called.b, Event.Writes([key]), called.exits)
+  if tried.unknown or b.opaque.include?(key)
+    taken = add(written.b, Event.Call(taking_site(written.b, tried.call)), written.exits)
+    return Built(b: taken.b, exits: taken.exits.concat(written.exits))
+  end
+
   place = Ast.start_of(tried.call)
   fact = Fact(
     text: key,
@@ -3768,15 +4011,24 @@ def kept_result(b: Builder, key: String, tried: Tried, preds: List[Int]) -> Buil
   site = taking_site(written.b, tried.call)
   worked = add(written.b, Event.Branch(fact), written.exits)
   taken = add(worked.b, Event.Call(site), worked.exits)
-  waits = Known.TAKES.include?(callee_name(tried.call))
-  other = fact.with(value: not tried.zero_is_true, quiet: false, word: "fails", if_tested: waits, failed: site.takes)
+  tested = Known.TAKES.include?(callee_name(tried.call))
+  failure = tried.zero_is_true == tried.constant
+  other = fact.with(value: failure, quiet: false, word: "fails", if_tested: tested, failed: site.takes)
   failed = add(taken.b, Event.Branch(other), written.exits)
+  if tried.failure_either
+    alternate = add(failed.b, Event.Branch(other.with(value: not failure)), written.exits)
+    failed = Built(b: alternate.b, exits: failed.exits.concat(alternate.exits))
+  end
+
   Built(b: failed.b, exits: taken.exits.concat(failed.exits))
 end
 
 # After the write of a local variable (`key`) with a constant (`locked = 1`, `bool taken = false`), the value of the
 # variable as a fact of its own, when a test of it guards a lock (`guarded_of`); any other write gives none.
 def constant_written(b: Builder, key: String, value: JSON.Value, preds: List[Int]) -> Built
+  return Built(b: b, exits: preds) if not keeps?(b, key) or not b.guarded.include?(key)
+  return Built(b: b, exits: preds) if not preserves_guard?(value, false)
+
   bare = see_through(value)
   flag = bool_of(bare)
   number = ""
@@ -3791,9 +4043,32 @@ def constant_written(b: Builder, key: String, value: JSON.Value, preds: List[Int
     number = "#{Ast.number(bare, "value")}"
   end
 
-  return Built(b: b, exits: preds) if number == "" or not keeps?(b, key) or not b.guarded.include?(key)
+  if number == ""
+    source = guard_source(b.owners.places.keys, bare)
+    return Built(b: b, exits: preds) if source == key or not keeps?(b, source)
 
-  place = Ast.start_of(value)
+    split = branch_facts(Built(b: b, exits: preds), bare)
+    exact = Ast.kind(bare) == "BinaryOperator"
+    yes = number_written(split.b, key, "1", Ast.start_of(value), split.yes, exact)
+    no = number_written(yes.b, key, "0", Ast.start_of(value), split.no)
+    return Built(b: no.b, exits: yes.exits.concat(no.exits))
+  end
+
+  if number != "0" and not preserves_guard?(value, true)
+    number = "1"
+  end
+
+  number_written(b, key, number, Ast.start_of(value), preds)
+end
+
+def number_written(
+  b: Builder,
+  key: String,
+  number: String,
+  place: Ast.Place,
+  preds: List[Int],
+  exact: Bool = true,
+) -> Built
   fact = Fact(
     text: key,
     value: number != "0",
@@ -3805,7 +4080,15 @@ def constant_written(b: Builder, key: String, value: JSON.Value, preds: List[Int
     single: true,
   )
 
-  add(b, Event.Branch(fact), preds)
+  written = add(b, Event.Branch(fact), preds)
+  return written if not exact
+
+  for n in b.numbers.get(key, Set.new([]))
+    equal = fact.with(text: "#{key} == #{n}", value: number == n)
+    written = add(written.b, Event.Branch(equal), written.exits)
+  end
+
+  written
 end
 
 # The text of an expression, from the names, fields, constants and operators of `UNARY_TEXT` and `BINARY_TEXT`; ""

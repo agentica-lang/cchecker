@@ -241,6 +241,7 @@ end
 def stepped(walker: Walker, event: Event, item: Item) -> Outcome
   case event
     Event.Join -> went(item)
+    Event.Passed(_) -> went(item)
     Event.Call(site) ->
       stops = Locking.stops?(site, walker.functions)
       jumps = Locking.jumps?(site, walker.functions)

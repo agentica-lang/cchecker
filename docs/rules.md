@@ -184,7 +184,13 @@ A call that may fail to take its lock (`pthread_mutex_trylock`;
 parameter (`int r = ...;`, `bool ok = ... == 0;`, `if ((r = ...) != 0)`) takes
 the lock on the paths where the call gave 0, and a later test of the variable
 goes the same way (`if (r != 0)`, `if (!r)`, `if (r == EBUSY)`, `switch (r)`, a
-copy set once). A new value of the variable forgets the result. A path that
+copy set once). In either operand order, `r == EBUSY` implies failure, but
+`r != EBUSY` allows success or another failure. Test for zero before unlocking.
+Use the original result for that test: narrowing it can turn a failure into
+zero. Conversion to `_Bool` preserves the zero test but not the error code.
+A discarded trylock result counts as a take on every path, unlike a stored result,
+so a path that leaves it held gets `CC-PATH-LOCK-NOT-RELEASED`.
+A new value of the variable forgets the result. A path that
 releases the lock where the call failed starts at the call (`6:11 fails`). The
 failure of a call that waits (`pthread_mutex_lock`) is reached only when a test
 of the variable can follow the call before a new value (`ret =
@@ -197,15 +203,19 @@ and false, so `if (locked) lock(); ...; if (locked) unlock();` passes. A test
 against 0 is a test of what it compares, and a whole number written to a local
 or a parameter is a value the path knows (`taken = true;`), when a test of the
 variable guards a lock call or a way out (`return`, `goto`, `break`,
-`continue`): other flags cost no states. A local whose address is taken anywhere
-in the function (`int *p = &locked;`), a `volatile` one and a `static` one never
+`continue`). This includes a lock call on the right of `&&`, in either arm of
+`?:`, or under a copy of the flag or a comparison such as `int ok = x == 3;`
+followed by `if (ok)`. Other flags cost no states. A local whose address is taken
+anywhere in the function (`int *p = &locked;`), a `volatile` one and a `static` one never
 have a known value, and a write through a pointer (`*p = 1`) forgets what their
 tests told. A write to a variable of the condition, a write through a pointer,
-or a call given its address (`f(&locked)`) forgets its value. A call given the
-address of a field (`atomic_store(&q->ready, 0)`) does not change `q`:
-conditions are kept by variable (a local that shadows another is a variable of
-its own), not by field, so copy the field to a local and test the local when a
-call may change it.
+or a call given the address of the variable or a pointer holding that address
+forgets its value, unless the variable is the flag of a `CC_RELEASES_IF`, which
+the call only reads. Passing a scalar by value to `work(x)` preserves a test of
+`x`. Both `work(&q->ready)` and `work(q)` can change `q->ready`, so the walk
+forgets a test of that field. To keep the original value across the call, copy the field
+to a local and test that local. A local that shadows another is a variable of
+its own.
 
 A condition leaves the state of a path after its last test before a write to one
 of its variables, so a function with many flags, each tested twice around a
@@ -221,8 +231,8 @@ run is checked.
 
 Limits: a lock is counted by its text, so a lock taken in a loop over several
 objects (`lock(&a[i]->mu)`), hand over hand, or through a pointer set again
-between the lock and the unlock (`q = q->next`) can give false findings; the
-result of a trylock kept in a field or a global takes nothing; a global that a
+between the lock and the unlock (`q = q->next`) can give false findings. Tests
+of a trylock result kept in a field or a global are not followed. A global that a
 called function changes keeps the value the path knew; more than two takes (or
 releases) on a path with no release (or take) between count as two, and a take
 past two clamps the lock: a path that ends clamped at a count of zero still
