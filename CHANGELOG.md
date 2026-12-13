@@ -4,6 +4,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-13
+
 ### Added
 
 - The text report names a finding's inferred root even without a call path and its `[library]` source when it has one, and counts the findings by code after the summary; `--json` gains `unknown_targets` (the targets whose flags the rules do not know) and each `suppressed` entry gains the finding's `path`, `root` and `source`.
@@ -15,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - CI runs on Agentica 0.35.0; the baseline file is written to a temporary file and swapped in with `Path.replace`.
 
 - A call of a helper marked `CC_ACQUIRES(...)` counts as a take of that lock's class: `[assume] short_locks` can name a class taken only through such a helper, and the short rule judges the call by that class.
+
+- **Breaking:** C23 `true`/`false` fold like `1`/`0` where a lock guard reads a constant, and a conflicting `[assume]` (for example `[assume] tries` naming a `CC_ACQUIRES_IF` helper) is an error (exit 2) instead of being silently dropped. Remove the conflicting `[assume]` lines after upgrading.
+
+- A lock taken more than twice on a path with no release between counts as two and is clamped, on every lock and not only on pairs: a clamped lock at a count of zero still owes a release, and a pair restore of a clamped lock counts as its negative takes.
 
 ### Changed
 
@@ -51,19 +57,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A function walked again without its conditions, as its paths take more than 200 000 states, is listed in
   `incomplete_functions`.
 
-## [0.6.1] - 2026-11-12
+Older versions (0.6.1 and before) are in the release notes: https://github.com/agentica-lang/cchecker/releases
 
-### Fixed
-
-- The sources compile with the next Agentica, which refuses a method call right after the `end` of a `do` block
-  (`CHECK-CHAIN-AFTER-END`); they still need Agentica 0.29.0 or later.
-- `c = b; zap(&b);` (a call that frees and clears `b` through its address) no longer clears `c` too: `free(c)` or
-  `work(c)` after it is a CC-OWN-DOUBLE-FREE or a CC-OWN-USE-AFTER-FREE.
-- A self-assignment of an owning pointer or field (`p.right = p.right`) is no longer a false CC-OWN-LEAK.
-
-Older versions (0.6.0 and before) are in the release notes: https://github.com/agentica-lang/cchecker/releases
-
-[Unreleased]: https://github.com/agentica-lang/cchecker/compare/0.8.0...HEAD
+[Unreleased]: https://github.com/agentica-lang/cchecker/compare/0.9.0...HEAD
+[0.9.0]: https://github.com/agentica-lang/cchecker/compare/0.8.0...0.9.0
 [0.8.0]: https://github.com/agentica-lang/cchecker/compare/0.7.0...0.8.0
 [0.7.0]: https://github.com/agentica-lang/cchecker/compare/0.6.1...0.7.0
-[0.6.1]: https://github.com/agentica-lang/cchecker/compare/0.6.0...0.6.1

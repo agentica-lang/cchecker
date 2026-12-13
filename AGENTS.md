@@ -26,6 +26,33 @@ test/             unit tests of the pure helpers (the parsers, the scan of the A
 .github/          CI; pages.yml builds the site and deploys it from main
 ```
 
+## Structure
+
+The rules are a pure core with the tools at the edges, and the import graph is acyclic: `scan`/`ast` read clang's
+dump, `unit` extracts the functions and their marks, `effects` and `known` build the call graph and the shortcut
+search, and `flow` builds each function's path graph. `locking`, `held` and `ownership` walk that graph; `collector`
+walks it for owned stores. `tools`, `report`, `findings`, `baseline`, `suppressions` and `config` sit outside.
+
+One home per rule:
+
+- `flow` owns path construction and the facts a path knows: constant writes, copied guards (`copied`), and the
+  `Event.Passed` invalidation, which fires only for an argument the call can write through (an address or a
+  pointer); a scalar passed by value keeps its facts. Exact-number facts from a write are written only when true.
+- `locking` owns lock counts, pairs and the clamped mark (a lock past two takes or releases with none between
+  counts as two; clamped at zero still owes a release). `held` owns the shortcut search, the wait skip of a flagged
+  helper (every parameter of the waited key is substituted, strictly) and `own_take`, which a call of a helper
+  marked `CC_ACQUIRES(...)` records. `ownership` ignores `Event.Passed`.
+- A trylock whose result is discarded counts as a take; a stored result keeps its failure path. Excluding one
+  error code never proves success (`r != EBUSY` keeps both outcomes), and a Boolean built from a trylock is not
+  an errno. Conversions substitute only when they preserve the value or the truth the fact needs
+  (`preserves_guard?`); narrowing preserves neither in general.
+
+Deferred, with their triggers: the rest of #134 (array decay, switch assignments and case ranges, deeper copy
+chains) on the next false finding on them; #166–#171 (acquisition-helper follow-ups) on the next helper work;
+#174 (a flagged helper that copies its flag to a local) when that shape recurs; #149 (process groups) in 0.10.0.
+The lock oracle in `specs/lock_props.agc` is the independent model of the lock walk: an implementation change
+does not edit it unless the semantics it models has been decided otherwise, and then the PR says so.
+
 ## Commands
 
 - Binary: the Agentica release pinned in `.github/workflows/ci.yml` (the `version` and `sha256` inputs of
