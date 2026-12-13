@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- Lock checks count a discarded trylock result as an acquisition, preserve failure paths for stored results, and follow comparisons with a single error code. They also track more conditional lock calls and forget guard values passed to calls, which can change findings.
+- Lock checks count a discarded trylock result as an acquisition, preserve failure paths for stored results, and no longer assume that ruling out one error proves success. They track more conditional lock calls and preserve scalar guards passed by value while forgetting guards a call can change through a pointer.
 
 - CI runs on Agentica 0.35.0; the baseline file is written to a temporary file and swapped in with `Path.replace`.
 
