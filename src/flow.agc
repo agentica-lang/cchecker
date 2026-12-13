@@ -3763,13 +3763,17 @@ def preserves_guard?(value: JSON.Value, numeric: Bool) -> Bool
   while SEE_THROUGH.include?(Ast.kind(node)) and not Ast.children(node).empty?
     cast = Ast.text(node, "castKind")
     child = Ast.children(node).first
-    if cast == "IntegralCast" and Ast.kind(node) == "ImplicitCastExpr"
-      # Integer promotion of a small integer or bool to int preserves its value.
+    if cast == "IntegralCast"
+      # Signed widening preserves the value for both explicit casts and implicit conversions.
       target = Ast.text(JSON.get(node, "type").unwrap_or(JSON.from("")), "qualType")
       source = Ast.text(JSON.get(child, "type").unwrap_or(JSON.from("")), "qualType")
       if (
-        target == "int" and
-        ["_Bool", "bool", "unsigned char", "signed char", "char", "short", "unsigned short"].include?(source)
+        (
+          target == "int" and
+          Ast.kind(node) == "ImplicitCastExpr" and
+          ["_Bool", "bool", "unsigned char", "signed char", "char", "short", "unsigned short"].include?(source)
+        ) or
+        (["long", "long long"].include?(target) and ["signed char", "short", "int", "long"].include?(source))
       )
         node = child
         next

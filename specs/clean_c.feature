@@ -246,6 +246,8 @@ Feature: C that must stay clean
       | busy guard r == EBUSY                     | void f(void) { int r = pthread_mutex_trylock(&mu); if (r == EBUSY) return; if (!r) pthread_mutex_unlock(&mu); }                                                                                               |
       | busy guard inline                         | void f(void) { if (0 == pthread_mutex_trylock(&mu)) pthread_mutex_unlock(&mu); }                                                                                                                  |
       | ignored trylock                           | void f(void) { pthread_mutex_trylock(&mu); pthread_mutex_unlock(&mu); }                                                                                                                               |
+      | widening trylock stored | void f(void) { long r = pthread_mutex_trylock(&mu); if (r == 0) pthread_mutex_unlock(&mu); } |
+      | widening trylock inline | void f(void) { if ((long long)pthread_mutex_trylock(&mu) == 0) pthread_mutex_unlock(&mu); } |
       | Boolean trylock negation | void f(void) { if ((!pthread_mutex_trylock(&mu)) == 1) pthread_mutex_unlock(&mu); } |
       | Boolean trylock reversed equality | void f(void) { if (1 == (pthread_mutex_trylock(&mu) == 0)) pthread_mutex_unlock(&mu); } |
       | Boolean trylock inequality | void f(void) { if ((pthread_mutex_trylock(&mu) != 0) != 1) pthread_mutex_unlock(&mu); } |
@@ -528,6 +530,8 @@ Feature: C that must stay clean
       | busy guard r == EBUSY                  | omit zero check | CC-PATH-LOCK-NOT-HELD | void f(void) { int r; if ((r = pthread_mutex_trylock(&mu)) == EBUSY) return; pthread_mutex_unlock(&mu); } |
       | busy guard inline                      | omit zero check | CC-PATH-LOCK-NOT-HELD | void f(void) { if (EBUSY != pthread_mutex_trylock(&mu)) pthread_mutex_unlock(&mu); } |
       | ignored trylock                        | no unlock                              | CC-PATH-LOCK-NOT-RELEASED | void f(void) { pthread_mutex_trylock(&mu); }                                                                                                                                                                          |
+      | widening trylock stored | wrong side | CC-PATH-LOCK-NOT-HELD | void f(void) { long r = pthread_mutex_trylock(&mu); if (r != 0) pthread_mutex_unlock(&mu); } |
+      | widening trylock inline | wrong side | CC-PATH-LOCK-NOT-HELD | void f(void) { if ((long long)pthread_mutex_trylock(&mu) != 0) pthread_mutex_unlock(&mu); } |
       | Boolean trylock negation | compare with two | CC-PATH-LOCK-NOT-RELEASED | void f(void) { if ((!pthread_mutex_trylock(&mu)) == 2) pthread_mutex_unlock(&mu); } |
       | Boolean trylock reversed equality | compare with two | CC-PATH-LOCK-NOT-RELEASED | void f(void) { if (2 == (pthread_mutex_trylock(&mu) == 0)) pthread_mutex_unlock(&mu); } |
       | Boolean trylock inequality | compare with two | CC-PATH-LOCK-NOT-HELD | void f(void) { if ((pthread_mutex_trylock(&mu) != 0) != 2) pthread_mutex_unlock(&mu); } |
