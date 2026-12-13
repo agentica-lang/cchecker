@@ -3020,7 +3020,9 @@ end
 def after_arguments(called: Built, args: List[JSON.Value], outputs: List[Int]) -> Built
   roots: List[String] = []
   for i in 0...args.size
-    if not outputs.include?(i)
+    # Only an argument the call can write through: an address, or a pointer it may follow. A value
+    # passed as it is cannot change its variable, so a test of that variable still holds after the call.
+    if not outputs.include?(i) and (address?(args[i]) or pointer_type?(args[i]))
       root = passed_root(called.b.owners.places.keys, args[i])
       if root != ""
         roots = roots.push(root)

@@ -208,12 +208,13 @@ followed by `if (ok)`. Other flags cost no states. A local whose address is take
 anywhere in the function (`int *p = &locked;`), a `volatile` one and a `static` one never
 have a known value, and a write through a pointer (`*p = 1`) forgets what their
 tests told. A write to a variable of the condition, a write through a pointer,
-or a call given the variable, its address or a pointer assigned that address
+or a call given the address of the variable or a pointer holding that address
 forgets its value, unless the variable is the flag of a `CC_RELEASES_IF`, which
-the call only reads. This is conservative even for arguments passed by value
-to any other call.
-Conditions are kept by variable, so `work(q)` and `work(&q->ready)` both forget
-a test of `q->ready`. To keep the original value across the call, copy the field
+the call only reads. A value passed as it is cannot change its variable, so
+`work(x)` keeps a test of `x`.
+Conditions are kept by variable, so `work(&q->ready)` forgets
+a test of `q->ready`, but `work(q)` keeps it: a pointer given as it is cannot
+change what it points to in a way the rules follow. To keep the original value across the call, copy the field
 to a local and test that local. A local that shadows another is a variable of
 its own.
 
