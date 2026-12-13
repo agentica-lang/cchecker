@@ -629,9 +629,11 @@ def passed_lock(rules: Rules, call: Site, waited: String, caller: Body) -> Strin
 end
 
 # The key of a lock in the names of the helper that `call` calls (`Reach.waited`), in the names of the caller: "" when
-# the call passes no text for its parameter.
+# the call passes no text for a parameter the key names, or when the key names any identifier beside its root and its
+# field names that is not a parameter of the helper (an index of the helper's own, a global): that name is not the
+# caller's variable of the same spelling, so the key matches no lock held in the caller.
 def caller_key(rules: Rules, call: Site, waited: String) -> String
-  Flow.key_of(Flow.substituted(waited, rules.bodies[call.key].params, call.args))
+  Flow.key_of(Flow.substituted(waited, rules.bodies[call.key].params, call.args, true))
 end
 
 def settled_classes(rules: Rules) -> Map[String, Set[String]]

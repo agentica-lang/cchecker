@@ -353,8 +353,12 @@ def body_of(ctx: Context, key: String, node: JSON.Value) -> Body
 end
 
 ## Returns the lock text of an annotation (`q->mu`) for a call that passes `args`, the texts of its arguments, to a
-## function whose parameters are `params`; "" when the lock names a parameter that the call passes no text for.
-def substituted(lock: String, params: List[String], args: List[String]) -> String
+## function whose parameters are `params`: every parameter the text names, an index included (`a[i].mu`), in the
+## place of its argument; a field name (after `.` or `->`) is never a parameter. "" when the lock names a parameter
+## that the call passes no text for, and, with `strict`, when it names any identifier that is not a field name or a
+## parameter: that name keeps the helper's meaning and cannot match a lock of the caller (the waited key of a
+## flagged helper, in held.agc). Without `strict` such a name stands (a global lock).
+def substituted(lock: String, params: List[String], args: List[String], strict: Bool = false) -> String
   whole = lock.replace(" ", "")
   marks = 0
   while marks < whole.length and ["&", "*"].include?(whole.slice(marks, 1))
@@ -363,25 +367,46 @@ def substituted(lock: String, params: List[String], args: List[String]) -> Strin
 
   prefix = whole.slice(0, marks)
   written = whole.slice(marks, whole.length - marks)
+  found = prefix
+  i = 0
+  while i < written.length
+    c = written.slice(i, 1)
+    if not identifier_char?(c) or DIGITS.include?(c)
+      found = found + c
+      i += 1
+    else
+      j = i
+      while j < written.length and identifier_char?(written.slice(j, 1))
+        j += 1
+      end
 
-  root = written.length
-  for i in 0...written.length
-    if not identifier_char?(written.slice(i, 1))
-      root = i
-      break
+      name = written.slice(i, j - i)
+      field = i > 0 and written.slice(i - 1, 1) == "."
+      field = field or (i > 1 and written.slice(i - 2, 2) == "->")
+      at = -1
+      for p in 0...params.size
+        if params[p] == name
+          at = p
+        end
+      end
+
+      if field
+        found = found + name
+      elsif at < 0
+        return "" if strict
+
+        found = found + name
+      elsif at >= args.size or args[at] == ""
+        return ""
+      else
+        found = found + args[at]
+      end
+
+      i = j
     end
   end
 
-  name = written.slice(0, root)
-  for i in 0...params.size
-    if params[i] == name
-      return "" if i >= args.size or args[i] == ""
-
-      return prefix + args[i] + written.slice(root, written.length - root)
-    end
-  end
-
-  prefix + written
+  found
 end
 
 ## Returns the variable that a lock text starts from, after its `&` and `*`: `q` for `&q->mu`.
@@ -3430,9 +3455,14 @@ def flag_keys(locks: List[Annotated], node: JSON.Value, keys: Map[String, String
 end
 
 # The names of the parameters of a definition (`Body.params`), "" for one whose own storage the body writes or takes
-# the address of (`m = &other`, `&m`), or whose name another variable has (`keys`: a later one is `m#2`).
+# the address of (`m = &other`, `&m`), or that the body writes through (`a->next = x`, `a[0] = x`, `&a->next` passed
+# to a call): a lock waited on through it (`&a->next->mu`) is then not the caller's lock of the same spelling. Taking
+# the address of a lock or condition through it (`&a->mu`, in the wait itself) writes nothing through it, so only the
+# address of a pointer it reaches exposes the pointer to a call. Or whose name another variable has (`keys`: a later
+# one is `m#2`).
 def mapped_params(node: JSON.Value, keys: Map[String, String], all: List[JSON.Value]) -> List[String]
   stored: Set[String] = Set.new([])
+  through: Set[String] = Set.new([])
   for n in all
     parts = Ast.children(n)
     kind = Ast.kind(n)
@@ -3440,6 +3470,16 @@ def mapped_params(node: JSON.Value, keys: Map[String, String], all: List[JSON.Va
     changed = kind == "UnaryOperator" and ["++", "--", "&"].include?(Ast.text(n, "opcode"))
     if (assigned or changed) and not parts.empty?
       stored = stored.add(storage_root(keys, parts.first))
+    end
+
+    written = assigned or (kind == "UnaryOperator" and ["++", "--"].include?(Ast.text(n, "opcode")))
+    if written and not parts.empty?
+      through = through.add(target_root(keys, parts.first))
+    end
+
+    addressed = kind == "UnaryOperator" and Ast.text(n, "opcode") == "&"
+    if addressed and not parts.empty? and pointer_type?(see_through(parts.first))
+      through = through.add(target_root(keys, parts.first))
     end
   end
 
@@ -3449,7 +3489,12 @@ def mapped_params(node: JSON.Value, keys: Map[String, String], all: List[JSON.Va
   for param in params
     name = Ast.text(param, "name")
     shared = named.select do |other| other == name end
-    if keys.get(Ast.text(param, "id"), "") != name or stored.include?(name) or shared.size > 1
+    if (
+      keys.get(Ast.text(param, "id"), "") != name or
+      stored.include?(name) or
+      through.include?(name) or
+      shared.size > 1
+    )
       name = ""
     end
 
@@ -4084,7 +4129,11 @@ def number_written(
   return written if not exact
 
   for n in b.numbers.get(key, Set.new([]))
-    equal = fact.with(text: "#{key} == #{n}", value: number == n)
+    # A true equality is a fact the oracle can follow; a false one ("r == 11" after `r = 1`) would prune
+    # a path the oracle's nonzero abstraction keeps, so only the true side is written.
+    next if number != n
+
+    equal = fact.with(text: "#{key} == #{n}", value: true)
     written = add(written.b, Event.Branch(equal), written.exits)
   end
 
