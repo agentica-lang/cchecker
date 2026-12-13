@@ -186,6 +186,8 @@ the lock on the paths where the call gave 0, and a later test of the variable
 goes the same way (`if (r != 0)`, `if (!r)`, `if (r == EBUSY)`, `switch (r)`, a
 copy set once). In either operand order, `r == EBUSY` implies failure, but
 `r != EBUSY` allows success or another failure. Test for zero before unlocking.
+Use the original result for that test: narrowing it can turn a failure into
+zero. Conversion to `_Bool` preserves the zero test but not the error code.
 A discarded trylock result counts as a take on every path, unlike a stored result,
 so a path that leaves it held gets `CC-PATH-LOCK-NOT-RELEASED`.
 A new value of the variable forgets the result. A path that

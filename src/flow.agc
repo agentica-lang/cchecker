@@ -804,6 +804,7 @@ struct Tried
   zero_is_true: Bool
   constant: Bool = false
   failure_either: Bool = false
+  unknown: Bool = false
 end
 
 # What a comparison with 0 (`zero_compared`) or another whole number (`number`) compares, and whether it is `==`.
@@ -1997,7 +1998,7 @@ def switch_statement(b: Builder, node: JSON.Value, preds: List[Int]) -> Built
   value = flushed(evaluated.b, parts[0], evaluated.exits)
   head = add(value.b, Event.Join, value.exits)
   keys = head.b.owners.places.keys
-  source = copied(head.b, parts[0])
+  source = copied(head.b, parts[0], true)
   text = written_text(head.b, source, false, keys, 0)
   subject: Optional[Fact] = none
   if text != ""
@@ -3570,7 +3571,12 @@ def condition(b: Builder, node: JSON.Value, preds: List[Int]) -> Split
   compared = result_compared(bare)
   if compared.some? and kept_trial(b, compared.unwrap!.operand).some?
     inner = condition(b, compared.unwrap!.operand, preds)
-    if compared.unwrap!.number != "0"
+    if compared.unwrap!.number == "" or not preserves_guard?(compared.unwrap!.operand, false)
+      both = inner.no.concat(inner.yes)
+      return Split(b: inner.b, yes: both, no: both)
+    end
+
+    if compared.unwrap!.number != "0" and preserves_guard?(compared.unwrap!.operand, true)
       inner = inner.with(no: inner.no.concat(inner.yes))
     end
 
@@ -3585,9 +3591,9 @@ def condition(b: Builder, node: JSON.Value, preds: List[Int]) -> Split
     return condition(kept.b, parts.first, kept.exits)
   end
 
-  case tried_call(b, bare)
+  case tried_call(b, node)
     some(tried) -> trial(b, tried, preds)
-    none -> branch(b, bare, preds)
+    none -> branch(b, node, preds)
   end
 end
 
@@ -3596,10 +3602,10 @@ end
 def operands_of(node: JSON.Value, opcode: String) -> List[JSON.Value]
   rights: List[JSON.Value] = []
   current = node
-  while Ast.kind(current) == "BinaryOperator" and Ast.text(current, "opcode") == opcode
-    parts = Ast.children(current)
+  while Ast.kind(see_through(current)) == "BinaryOperator" and Ast.text(see_through(current), "opcode") == opcode
+    parts = Ast.children(see_through(current))
     rights = rights.push(parts[1])
-    current = see_through(parts[0])
+    current = parts[0]
   end
 
   [current].concat(rights.reverse)
@@ -3731,6 +3737,8 @@ end
 # test of the copy is one of the result it copies; the node itself for anything else, and for a copy of a local whose
 # value can change behind the code, or into one (`Builder.opaque`: `static`, `volatile`, its address taken).
 def copied(b: Builder, node: JSON.Value, numeric: Bool = false) -> JSON.Value
+  return JSON.from("") if not preserves_guard?(node, numeric)
+
   bare = see_through(node)
   return node if Ast.kind(bare) != "DeclRefExpr"
 
@@ -3754,6 +3762,20 @@ def preserves_guard?(value: JSON.Value, numeric: Bool) -> Bool
   node = value
   while SEE_THROUGH.include?(Ast.kind(node)) and not Ast.children(node).empty?
     cast = Ast.text(node, "castKind")
+    child = Ast.children(node).first
+    if cast == "IntegralCast" and Ast.kind(node) == "ImplicitCastExpr"
+      # Integer promotion of a small integer or bool to int preserves its value.
+      target = Ast.text(JSON.get(node, "type").unwrap_or(JSON.from("")), "qualType")
+      source = Ast.text(JSON.get(child, "type").unwrap_or(JSON.from("")), "qualType")
+      if (
+        target == "int" and
+        ["_Bool", "bool", "unsigned char", "signed char", "char", "short", "unsigned short"].include?(source)
+      )
+        node = child
+        next
+      end
+    end
+
     if cast != "" and cast != "NoOp" and cast != "LValueToRValue"
       return false if numeric or not cast.end_with?("ToBoolean")
     end
@@ -3768,7 +3790,7 @@ end
 def zero_compared(node: JSON.Value) -> Optional[Compared] = compared_with(node, true)
 
 # A comparison with 0 (`zero`) or with a whole number other than 0 (`r == EBUSY`).
-def compared_with(node: JSON.Value, zero: Bool) -> Optional[Compared]
+def compared_with(node: JSON.Value, zero: Bool, allow_unknown: Bool = false) -> Optional[Compared]
   bare = see_through(node)
   opcode = Ast.text(bare, "opcode")
   parts = Ast.children(bare)
@@ -3785,6 +3807,16 @@ def compared_with(node: JSON.Value, zero: Bool) -> Optional[Compared]
       end
     elsif Ast.kind(number) == "IntegerLiteral"
       value = Ast.text(number, "value")
+    end
+
+    if value != "" and not preserves_guard?(pair[1], true)
+      if not preserves_guard?(pair[1], false)
+        return none if not allow_unknown
+
+        return some(Compared(operand: pair[0], equal: opcode == "=="))
+      elsif value != "0"
+        value = "1"
+      end
     end
 
     if value != "" and ((zero and value == "0") or (not zero and value != "0"))
@@ -3831,7 +3863,9 @@ end
 # `call == 0`).
 def tried_call(b: Builder, node: JSON.Value) -> Optional[Tried]
   bare = see_through(node)
-  return some(Tried(call: bare, zero_is_true: false)) if try_call?(b, bare)
+  if try_call?(b, bare)
+    return some(Tried(call: bare, zero_is_true: false, failure_either: not preserves_guard?(node, false)))
+  end
 
   if Ast.kind(bare) == "UnaryOperator" and Ast.text(bare, "opcode") == "!"
     return tried_call(b, Ast.children(bare).first).map do |tried| tried.with(zero_is_true: not tried.zero_is_true) end
@@ -3843,8 +3877,10 @@ def tried_call(b: Builder, node: JSON.Value) -> Optional[Tried]
         # Only the raw call can return an errno. A prior ! or comparison produces 0 or 1.
         result = tried.with(zero_is_true: tried.zero_is_true != compared.equal)
         raw = Ast.kind(see_through(compared.operand)) == "CallExpr"
-        if raw and compared.number != "0"
-          result = result.with(failure_either: true)
+        if compared.number == ""
+          result = tried.with(unknown: true)
+        elsif raw and (preserves_guard?(compared.operand, true) or tried.failure_either)
+          result = result.with(failure_either: tried.failure_either or compared.number != "0")
         elsif compared.number != "0" and compared.number != "1"
           result = tried.with(zero_is_true: compared.equal, constant: true, failure_either: false)
         end
@@ -3860,7 +3896,7 @@ def result_compared(node: JSON.Value) -> Optional[Compared]
   zero = zero_compared(node)
   return zero if zero.some?
 
-  compared_with(node, false).map do |test| test.with(equal: not test.equal) end
+  compared_with(node, false, true).map do |test| test.with(equal: not test.equal) end
 end
 
 def try_call?(b: Builder, node: JSON.Value) -> Bool
@@ -3885,8 +3921,9 @@ end
 def trial(b: Builder, tried: Tried, preds: List[Int]) -> Split
   called = call(b, tried.call, preds, true)
   taken = add(called.b, Event.Call(taking_site(called.b, tried.call)), called.exits)
-  if tried.constant
+  if tried.constant or tried.unknown
     both = taken.exits.concat(called.exits)
+    return Split(b: taken.b, yes: both, no: both) if tried.unknown
     return Split(b: taken.b, yes: both, no: []) if tried.zero_is_true
 
     return Split(b: taken.b, yes: [], no: both)
@@ -3951,7 +3988,7 @@ end
 def kept_result(b: Builder, key: String, tried: Tried, preds: List[Int]) -> Built
   called = call(b, tried.call, preds, true)
   written = add(called.b, Event.Writes([key]), called.exits)
-  if b.opaque.include?(key)
+  if tried.unknown or b.opaque.include?(key)
     taken = add(written.b, Event.Call(taking_site(written.b, tried.call)), written.exits)
     return Built(b: taken.b, exits: taken.exits.concat(written.exits))
   end
