@@ -184,9 +184,8 @@ A call that may fail to take its lock (`pthread_mutex_trylock`;
 parameter (`int r = ...;`, `bool ok = ... == 0;`, `if ((r = ...) != 0)`) takes
 the lock on the paths where the call gave 0, and a later test of the variable
 goes the same way (`if (r != 0)`, `if (!r)`, `if (r == EBUSY)`, `switch (r)`, a
-copy set once). A comparison with a single nonzero error code works in either
-order. For example, `EBUSY != r` takes the success path and `r == EBUSY` takes
-the failure path. This assumes the tested error is the only possible failure.
+copy set once). In either operand order, `r == EBUSY` implies failure, but
+`r != EBUSY` allows success or another failure. Test for zero before unlocking.
 A discarded trylock result counts as a take on every path, unlike a stored result,
 so a path that leaves it held gets `CC-PATH-LOCK-NOT-RELEASED`.
 A new value of the variable forgets the result. A path that
@@ -210,11 +209,9 @@ have a known value, and a write through a pointer (`*p = 1`) forgets what their
 tests told. A write to a variable of the condition, a write through a pointer,
 or a call given the address of the variable or a pointer holding that address
 forgets its value, unless the variable is the flag of a `CC_RELEASES_IF`, which
-the call only reads. A value passed as it is cannot change its variable, so
-`work(x)` keeps a test of `x`.
-Conditions are kept by variable, so `work(&q->ready)` forgets
-a test of `q->ready`, but `work(q)` keeps it: a pointer given as it is cannot
-change what it points to in a way the rules follow. To keep the original value across the call, copy the field
+the call only reads. Passing a scalar by value to `work(x)` preserves a test of
+`x`. Both `work(&q->ready)` and `work(q)` can change `q->ready`, so the walk
+forgets a test of that field. To keep the original value across the call, copy the field
 to a local and test that local. A local that shadows another is a variable of
 its own.
 

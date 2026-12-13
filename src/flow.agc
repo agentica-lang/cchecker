@@ -803,6 +803,7 @@ struct Tried
   call: JSON.Value
   zero_is_true: Bool
   constant: Bool = false
+  failure_either: Bool = false
 end
 
 # What a comparison with 0 (`zero_compared`) or another whole number (`number`) compares, and whether it is `==`.
@@ -3569,6 +3570,10 @@ def condition(b: Builder, node: JSON.Value, preds: List[Int]) -> Split
   compared = result_compared(bare)
   if compared.some? and kept_trial(b, compared.unwrap!.operand).some?
     inner = condition(b, compared.unwrap!.operand, preds)
+    if compared.unwrap!.number != "0"
+      inner = inner.with(no: inner.no.concat(inner.yes))
+    end
+
     return Split(b: inner.b, yes: inner.no, no: inner.yes) if compared.unwrap!.equal
 
     return inner
@@ -3821,8 +3826,10 @@ def tried_call(b: Builder, node: JSON.Value) -> Optional[Tried]
         # Only the raw call can return an errno. A prior ! or comparison produces 0 or 1.
         result = tried.with(zero_is_true: tried.zero_is_true != compared.equal)
         raw = Ast.kind(see_through(compared.operand)) == "CallExpr"
-        if not raw and compared.number != "0" and compared.number != "1"
-          result = tried.with(zero_is_true: compared.equal, constant: true)
+        if raw and compared.number != "0"
+          result = result.with(failure_either: true)
+        elsif compared.number != "0" and compared.number != "1"
+          result = tried.with(zero_is_true: compared.equal, constant: true, failure_either: false)
         end
 
         result
@@ -3868,9 +3875,14 @@ def trial(b: Builder, tried: Tried, preds: List[Int]) -> Split
     return Split(b: taken.b, yes: [], no: both)
   end
 
-  return Split(b: taken.b, yes: taken.exits, no: called.exits) if tried.zero_is_true
+  success_side = taken.exits
+  if tried.failure_either
+    success_side = success_side.concat(called.exits)
+  end
 
-  Split(b: taken.b, yes: called.exits, no: taken.exits)
+  return Split(b: taken.b, yes: success_side, no: called.exits) if tried.zero_is_true
+
+  Split(b: taken.b, yes: called.exits, no: success_side)
 end
 
 # The take of the lock of a call of `Known.TRIES`, or of the locks of a CC_TRIES, where it gave 0. A CC_TRIES never
@@ -3945,10 +3957,9 @@ def kept_result(b: Builder, key: String, tried: Tried, preds: List[Int]) -> Buil
   failure = tried.zero_is_true == tried.constant
   other = fact.with(value: failure, quiet: false, word: "fails", if_tested: tested, failed: site.takes)
   failed = add(taken.b, Event.Branch(other), written.exits)
-  errors = b.numbers.get(key, Set.new([]))
-  if failure and not tried.constant and errors.size == 1
-    busy = fact.with(text: "#{key} == #{errors.to_a.first}", value: true, single: true)
-    failed = add(failed.b, Event.Branch(busy), failed.exits)
+  if tried.failure_either
+    alternate = add(failed.b, Event.Branch(other.with(value: not failure)), written.exits)
+    failed = Built(b: alternate.b, exits: failed.exits.concat(alternate.exits))
   end
 
   Built(b: failed.b, exits: taken.exits.concat(failed.exits))
