@@ -231,7 +231,7 @@ FREES = "frees"
 OWNS_OUT = "owns_out"
 
 # The marks of the collector rule.
-GC = "gc"
+GC_MARK = "gc"
 GC_ALLOC = "gc_alloc"
 
 # The most nodes of the AST of a function that the path rules build a graph for, about four times the largest function
@@ -555,7 +555,7 @@ end
 def collector_marks(tables: Tables, nodes: List[JSON.Value]) -> Collector.Marks
   types: Set[String] = Set.new([])
   for nested in record_decls(nodes, "")
-    if own_marks(nested.node).include?(GC)
+    if own_marks(nested.node).include?(GC_MARK)
       gc_record = tables.record_ids.get(Ast.text(nested.node, "id")).map do |r| r.name end
       types = types.add(gc_record.unwrap_or(""))
     end
@@ -570,7 +570,7 @@ def collector_marks(tables: Tables, nodes: List[JSON.Value]) -> Collector.Marks
         # A typedef of a marked record is marked too: clang does not desugar the pointee of `obj_t *`.
         named_record = tables.record_ids.get(own_record_id(node)).map do |r| r.name end
         named = named_record.unwrap_or("")
-        if marks.include?(GC) or types.include?(named)
+        if marks.include?(GC_MARK) or types.include?(named)
           types = types.add(Ast.text(node, "name")).add(named)
         end
 
