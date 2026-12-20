@@ -4,6 +4,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-20
+
 ### Fixed
 
 - cchecker compiles with the Agentica versions where `GC` is a reserved name.
@@ -47,23 +49,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `PKG-AGENTICA-TOO-OLD`), and the packages `prop-0.3.0` and `native-gen-0.4.0`. CI tests with Agentica 0.31.0. The
   findings, the codes and the options are the same.
 
-## [0.7.0] - 2026-11-12
-
-### Changed
-
-- **Breaking:** the result of a trylock kept in a local variable (`r = pthread_mutex_trylock(&q->mu); if (r == 0)`,
-  also `bool ok = ... == 0` and `if ((r = ...) != 0)`) takes the lock where the call gave 0, and a later test of the
-  variable (`!r`, `r == EBUSY`, `switch (r)`, a copy `int busy = r;`) goes the same way; a new value of the variable
-  forgets it, and a release where the call failed shows the path from the call (`6:11 fails`). A whole number written
-  to a local whose test guards a lock or a way out (`taken = true`) is a value the path knows, so a trylock spin with a
-  blocking fallback passes; a local whose address is taken, a `volatile` and a `static` one never are. Run
-  `--update-baseline` once after upgrading.
-- A function walked again without its conditions, as its paths take more than 200 000 states, is listed in
-  `incomplete_functions`.
-
-Older versions (0.6.1 and before) are in the release notes: https://github.com/agentica-lang/cchecker/releases
-
-[Unreleased]: https://github.com/agentica-lang/cchecker/compare/0.9.0...HEAD
+[Unreleased]: https://github.com/agentica-lang/cchecker/compare/0.9.1...HEAD
+[0.9.1]: https://github.com/agentica-lang/cchecker/compare/0.9.0...0.9.1
 [0.9.0]: https://github.com/agentica-lang/cchecker/compare/0.8.0...0.9.0
 [0.8.0]: https://github.com/agentica-lang/cchecker/compare/0.7.0...0.8.0
-[0.7.0]: https://github.com/agentica-lang/cchecker/compare/0.6.1...0.7.0
